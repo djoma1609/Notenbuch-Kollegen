@@ -336,6 +336,12 @@ dialog.dlg textarea { min-height: 180px; resize: vertical; }
 #drawerTab { position: fixed; right: 0; top: 46%; width: 26px; height: 64px; padding: 0; border: none; border-radius: 10px 0 0 10px; background: var(--accent); color: #fff; z-index: 41;
   display: flex; align-items: center; justify-content: center; box-shadow: -2px 2px 8px rgba(0, 0, 0, .2); transition: right .25s ease; }
 #drawerTab:active { transform: none; }
+#fbTab { position: fixed; right: 0; top: calc(46% + 72px); width: 26px; height: 44px; padding: 0; border: none; border-radius: 10px 0 0 10px; background: var(--panel); color: var(--accent); z-index: 41;
+  display: flex; align-items: center; justify-content: center; box-shadow: -2px 2px 8px rgba(0, 0, 0, .2); transition: right .25s ease; }
+#fbTab[hidden] { display: none; }
+body.drawer-open #fbTab { right: min(360px, 86vw); }
+dialog.dlg .dlg-head .fbbtn { color: var(--muted); }
+.fbctx { font-size: 13px; color: var(--muted); margin: -4px 0 12px; overflow-wrap: anywhere; }
 #drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(360px, 86vw); background: var(--panel); z-index: 40; overflow-y: auto; -webkit-overflow-scrolling: touch;
   padding: calc(18px + env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom)); box-shadow: -8px 0 30px rgba(0, 0, 0, .18);
   transform: translateX(105%); visibility: hidden; transition: transform .25s ease, visibility 0s .25s; }
@@ -522,6 +528,7 @@ canvas.handprev { width: 100%; max-width: 640px; height: auto; border: 1px solid
 <nav class="tabs" id="classTabs"></nav>
 <main id="main"></main>
 <button id="drawerTab" type="button" aria-label="Einstellungen öffnen" aria-expanded="false"></button>
+<button id="fbTab" type="button" aria-label="Feedback geben" title="Feedback geben" hidden></button>
 <div id="drawerShade"></div>
 <aside id="drawer" aria-label="Einstellungen"></aside>
 
@@ -742,8 +749,11 @@ function dlg(title, content, actions) {
     const x = iconBtn('close', cancel ? cancel.label : 'Schließen', () => close(cancelVal));
     let ok = h('span', { class: 'dlg-sp' });
     if (asCheck) { ok = iconBtn('check', primary.label); ok.type = 'submit'; ok.classList.add('primary'); }
+    // Testseite: Feedback zu genau diesem Fenster, ohne es zu schließen.
+    const fb = IS_TEST && !actions.noFeedback ? iconBtn('chat', 'Feedback zu diesem Fenster', () => feedback(title)) : null;
+    if (fb) fb.classList.add('fbbtn');
     const form = h('form', { onsubmit: e => { e.preventDefault(); if (primary) run(primary); } },
-      h('div', { class: 'dlg-head' }, x, h('h2', {}, title), ok), content,
+      h('div', { class: 'dlg-head' }, x, h('h2', {}, title), fb, ok), content,
       actions.heading ? h('h3', { class: 'sec low' }, actions.heading) : null,
       extras.length ? h('div', { class: 'dlg-actions' + (actions.stack ? ' stack' : '') }, extras.map(a =>
         h('button', { type: a.primary ? 'submit' : 'button', class: a.cls || (a.primary ? 'primary' : ''), onclick: a.primary ? null : () => run(a) }, a.label))) : null);
@@ -1200,7 +1210,8 @@ ICONS.camera = '<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l
 ICONS.image = '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/>';
 ICONS.trash = '<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>';
 ICONS.undo = '<polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/>';
-ICONS.redo = '<polyline points="15 14 20 9 15 4"/><path d="M4 20v-7a4 4 0 0 1 4-4h12"/>';
+ICONS.chat = '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>';
+ICONS.redo ='<polyline points="15 14 20 9 15 4"/><path d="M4 20v-7a4 4 0 0 1 4-4h12"/>';
 ICONS.inbox ='<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>';
 function iconBtn(name, label, onclick) {
   const b = h('button', { type: 'button', class: 'iconbtn', title: label, 'aria-label': label, onclick });
@@ -1344,6 +1355,45 @@ function toggleDrawer(open) {
 document.getElementById('drawerTab').addEventListener('click', () => toggleDrawer());
 document.getElementById('drawerShade').addEventListener('click', () => toggleDrawer(false));
 toggleDrawer(false);
+
+/* ---------- Feedback (nur Testseite) ----------
+   Testpersonen melden Fehler und Wünsche. Bezug = aktuelle Ansicht oder offenes Fenster,
+   wahlweise „Allgemein“. Keine Schülernamen im Bezug. Versand als fertige E-Mail. */
+const FEEDBACK_TO = '';
+const FB_KEY = 'lehrerkalender' + ENV + '.feedback';
+function fbView() {
+  if (drawerOpen) return 'Einstellungen (Seitenleiste)';
+  const cls = curClass(), tab = cls && cls.tabs.find(t => t.id === S.ui.tabId);
+  const v = S.ui.view === 2 ? '2. Halbjahr' : S.ui.view === 'J' ? 'Jahr' : '1. Halbjahr';
+  return cls ? 'Klasse ' + cls.name + (tab ? ' · ' + tab.name + ' · ' + v : '') : 'Startseite';
+}
+async function feedback(win) {
+  // Schülernamen aus Fenstertiteln entfernen („Notizen zu Becker, Lena“ → „Notizen zu …“).
+  if (win) S.classes.forEach(c => (c.students || []).forEach(st => { if (st.name) win = win.split(st.name).join('…'); }));
+  const here = fbView() + (win ? ' · Fenster „' + win + '“' : '');
+  const bez = h('select', {}, h('option', { value: 'v' }, 'Diese Ansicht'), h('option', { value: 'a' }, 'Allgemein'));
+  const ctx = h('p', { class: 'fbctx' }, here);
+  bez.addEventListener('change', () => { ctx.textContent = bez.value === 'a' ? 'Allgemein, ohne Bezug auf eine Ansicht' : here; });
+  const kat = h('select', {}, ...['Fehler', 'Wunsch', 'Unklar', 'Lob'].map(k => h('option', {}, k)));
+  const txt = h('textarea', { rows: 6, placeholder: 'Was ist Ihnen aufgefallen?' });
+  const err = h('p', { class: 'fbctx' });
+  const ok = await dlg('Feedback', h('div', {}, field('Bezug', bez), ctx, field('Art', kat), field('Ihre Rückmeldung', txt), err), Object.assign([
+    { label: 'Abbrechen', value: false },
+    { label: 'Senden', primary: true, fn: () => { if (!txt.value.trim()) { err.textContent = 'Bitte zuerst etwas eingeben.'; return KEEP; } return true; } }
+  ], { noFeedback: true }));
+  if (!ok) return;
+  const n = { id: uid(), t: new Date().toISOString(), kat: kat.value, bezug: bez.value === 'a' ? 'Allgemein' : here,
+    geraet: innerWidth + '×' + innerHeight + (matchMedia('(pointer: coarse)').matches ? ', Touch' : ''), text: txt.value.trim() };
+  let list = []; try { list = JSON.parse(localStorage.getItem(FB_KEY) || '[]'); } catch (e) {}
+  list.push(n); try { localStorage.setItem(FB_KEY, JSON.stringify(list)); } catch (e) {}
+  const body = ['Art: ' + n.kat, 'Bezug: ' + n.bezug, 'Datum: ' + n.t.slice(0, 16).replace('T', ' '), 'Gerät: ' + n.geraet, 'ID: ' + n.id, '', n.text].join('\n');
+  location.href = 'mailto:' + FEEDBACK_TO + '?subject=' + encodeURIComponent('Notenbuch-Feedback: ' + n.kat) + '&body=' + encodeURIComponent(body);
+}
+if (IS_TEST) {
+  const fbTab = document.getElementById('fbTab');
+  fbTab.hidden = false; fbTab.innerHTML = svgIcon(ICONS.chat, 18);
+  fbTab.addEventListener('click', () => feedback());
+}
 
 /* ---------- Notizen je Schüler ----------
    st.notes = [{ id, text, t (angelegt), m (geändert) }] – jede Notiz mit Zeitstempel,
