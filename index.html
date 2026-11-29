@@ -405,6 +405,7 @@ button.expin.active { outline: 2px solid var(--accent); opacity: 1; }
 .explace { color: var(--accent); font-weight: 600; }
 .expages canvas { width: 100%; height: auto; display: block; cursor: crosshair; }
 dialog.dlg.examdlg { width: min(1100px, calc(100vw - 16px)); max-height: calc(100vh - 16px); }
+dialog.dlg.examdlg::backdrop { background: rgba(30, 25, 15, .82); }   /* ruhiger Hintergrund: oben scheint nichts mehr durch */
 @media (min-width: 680px) {   /* auch iPad hochkant: Bearbeitung links, Arbeit rechts daneben */
   .exam { display: grid; grid-template-columns: minmax(240px, 280px) 1fr; gap: 14px; align-items: start; }
   .exleft, .exright { max-height: calc(100vh - 120px); overflow: auto; }
@@ -3112,6 +3113,12 @@ const examMax = ex => ex.tasks.reduce((s, t) => s + (+t.max || 0), 0);
 const fmtP = n => String(Math.round(n * 4) / 4).replace('.', ',');
 const numP = s => { const v = parseFloat(String(s).replace(',', '.')); return isFinite(v) ? Math.round(v * 4) / 4 : null; };
 const examCopy = v => JSON.parse(JSON.stringify(v));
+// Doppelt umgewandelte Zeichen reparieren (z. B. „Â·“ → „·“, „Ã¤“ → „ä“), wie sie in einer alten Korrektur-Datei standen.
+const unMoji = s => {
+  if (typeof s !== 'string' || !/[ÂÃ][\u0080-¿]/.test(s) || /[^\u0000-ÿ]/.test(s)) return s;
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(s, c => c.charCodeAt(0))); } catch (e) { return s; }
+};
+const fixExamText = ex => { if (!ex) return; ex.text = unMoji(ex.text); (ex.tasks || []).forEach(t => { t.name = unMoji(t.name); t.exp = unMoji(t.exp); }); };
 function examData(tab, sid, col) { const c = getCell(tab, sid, col.id + ':p'); return c ? examCopy(c.v) : { p: {}, pos: {} }; }
 function examSum(ex, d) {
   let s = 0, any = false;
@@ -3157,6 +3164,7 @@ const EXAM_LEVEL_DEFAULT = { 2: [{ name: 'leicht', best: '2-' }, { name: 'schwer
 const examSolNames = tab => tab.columns.flatMap(c => ((c.exam && c.exam.sol) || []).map(s => s.name));
 async function editExam(tab, col, draft) {
   const ex = draft || examCopy(col.exam || { text: '', tasks: [], key: EXAM_KEY.slice(), tend: false });
+  fixExamText(ex);
   ex.sol = ex.sol || []; ex._added = ex._added || [];
   // Neue Arbeit: zuerst fragen, ob sie differenziert ist (bis zu 3 Stufen).
   if (!col.exam && !draft && !ex.diff) {
@@ -3808,6 +3816,7 @@ async function examFlow(cls, tab, st, col, onChange) {
 }
 function examDialog(cls, tab, st, col) {
   const ex = col.exam, pages = col.scan ? scanPages(tab, st.id, col.id) : [];
+  fixExamText(ex);   // nur die Anzeige; gespeichert wird es beim nächsten Speichern der Leistung
   let d = examData(tab, st.id, col);
   d.p = d.p || {}; d.pos = d.pos || {};
   d.r = d.r || []; d.rx = d.rx || [];   // übernommene Rechtschreibfehler / abgelehnte Vorschläge (daraus lernt Claude)
@@ -4695,7 +4704,7 @@ async function fetchCorrections(cls, tab) {
     const jobs = [];
     for (const it of items.filter(x => /\.json$/i.test(x.name))) {
       let job;
-      try { job = JSON.parse(await (await fetch(it['@microsoft.graph.downloadUrl'] || it['@content.downloadUrl'])).text()); } catch (e) { continue; }
+      try { job = JSON.parse(await (await fetch(it['@microsoft.graph.downloadUrl'] || it['@content.downloadUrl'])).text(), (k, v) => unMoji(v)); } catch (e) { continue; }
       const cls = S.classes.find(c => c.id === job.klasse), tab = cls && cls.tabs.find(t => t.id === job.fach);
       jobs.push({ it, job, cls, tab, byName });
     }
