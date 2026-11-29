@@ -1358,8 +1358,12 @@ toggleDrawer(false);
 
 /* ---------- Feedback (nur Testseite) ----------
    Testpersonen melden Fehler und Wünsche. Bezug = aktuelle Ansicht oder offenes Fenster,
-   wahlweise „Allgemein“. Keine Schülernamen im Bezug. Versand als fertige E-Mail. */
-const FEEDBACK_TO = '';
+   wahlweise „Allgemein“. Keine Schülernamen im Bezug. Gesammelt in Microsoft Forms. */
+const FEEDBACK_FORM = {
+  url: 'https://forms.cloud.microsoft/Pages/ResponsePage.aspx?id=DQSIkWdsW0yxEjajBLZtrQAAAAAAAAAAAANAAaliredUNEozMjlNUTlXT1oyQzBHRzk0T1E2VzVWTC4u',
+  art: 'r7bfb0fed40314f35bd2f260fce709784', bezug: 'rf46e6025326542ef9bec5c3c92cca20c',
+  geraet: 'r12b18a2edd624757a3e4794c9e04f55d', text: 're5cba4bcaf1b496ca42606de0f5e4a16'
+};
 const FB_KEY = 'lehrerkalender' + ENV + '.feedback';
 function fbView() {
   if (drawerOpen) return 'Einstellungen (Seitenleiste)';
@@ -1386,8 +1390,9 @@ async function feedback(win) {
     geraet: innerWidth + '×' + innerHeight + (matchMedia('(pointer: coarse)').matches ? ', Touch' : ''), text: txt.value.trim() };
   let list = []; try { list = JSON.parse(localStorage.getItem(FB_KEY) || '[]'); } catch (e) {}
   list.push(n); try { localStorage.setItem(FB_KEY, JSON.stringify(list)); } catch (e) {}
-  const body = ['Art: ' + n.kat, 'Bezug: ' + n.bezug, 'Datum: ' + n.t.slice(0, 16).replace('T', ' '), 'Gerät: ' + n.geraet, 'ID: ' + n.id, '', n.text].join('\n');
-  location.href = 'mailto:' + FEEDBACK_TO + '?subject=' + encodeURIComponent('Notenbuch-Feedback: ' + n.kat) + '&body=' + encodeURIComponent(body);
+  // Microsoft-Formular „Notenbuch-Feedback“ der Lehrkraft, vorausgefüllt; die Testperson tippt nur noch „Absenden“.
+  const F = FEEDBACK_FORM, q = (id, v) => '&' + id + '=' + encodeURIComponent(v);
+  window.open(F.url + q(F.art, n.kat) + q(F.bezug, n.bezug) + q(F.geraet, n.geraet) + q(F.text, n.text), '_blank');
 }
 if (IS_TEST) {
   const fbTab = document.getElementById('fbTab');
