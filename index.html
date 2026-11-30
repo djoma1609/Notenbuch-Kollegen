@@ -176,6 +176,10 @@ button.chip { border-radius: 999px; background: var(--soft); border-color: var(-
 .bar .grow { flex: 1; }
 .bar label { display: flex; align-items: center; gap: 6px; font-size: 14px; color: var(--muted); }
 .hint { color: var(--muted); font-size: 14px; }
+.intro > p { margin: 0 0 14px; }
+.introstep { display: flex; gap: 12px; align-items: flex-start; margin: 0 0 14px; }
+.introstep p { margin: 2px 0 0; font-size: 15px; line-height: 1.4; }
+.introno { flex: 0 0 28px; height: 28px; border-radius: 50%; background: var(--accent); color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; }
 .empty { text-align: center; padding: 48px 16px; color: var(--muted); }
 .empty button { margin-top: 12px; }
 
@@ -537,9 +541,17 @@ canvas.handprev { width: 100%; max-width: 640px; height: auto; border: 1px solid
 'use strict';
 /* Zwei Seiten aus derselben Datei: die produktive (…/Notenbuch/) und die Testseite (…/Notenbuch-Test/).
    Die Testseite hat einen eigenen Speicher im Browser und eine eigene Datei in OneDrive,
-   damit sich Testdaten nie mit den echten Noten vermischen. */
+   damit sich Testdaten nie mit den echten Noten vermischen.
+   Dritte Seite …/Notenbuch-Kollegen/ für Testkolleginnen und -kollegen: ebenfalls eigener Speicher, eigene
+   OneDrive-Datei und eigene Ordner (Endung „-Kollegen“), Einführung beim ersten Öffnen, Feedback-Knopf.
+   Die KI läuft dort über den kleinen Server der Lehrkraft (KI_PROXY) mit Zugangscode statt eigenem Schlüssel;
+   alles, was nur über den Laptop der Lehrkraft geht (Korrektur anstoßen, Überprüfung erstellen), ist ausgeblendet. */
 const IS_TEST = location.pathname.toLowerCase().includes('/notenbuch-test/');
-const ENV = IS_TEST ? '.test' : '';
+const IS_KOLLEGEN = location.pathname.toLowerCase().includes('/notenbuch-kollegen/');
+const HAS_FEEDBACK = IS_TEST || IS_KOLLEGEN;
+const ENV = IS_TEST ? '.test' : IS_KOLLEGEN ? '.kollegen' : '';
+const SFX = IS_TEST ? '-Test' : IS_KOLLEGEN ? '-Kollegen' : '';   // Endung der Ordner im OneDrive
+const KI_PROXY = 'https://notenbuch-ki.REPLACE.workers.dev/';      // Server für die KI (nur Kollegen-Seite)
 const KEY = 'lehrerkalender' + ENV + '.v1';
 const XLSX_URL = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js';
 
@@ -751,7 +763,7 @@ function dlg(title, content, actions) {
     let ok = h('span', { class: 'dlg-sp' });
     if (asCheck) { ok = iconBtn('check', primary.label); ok.type = 'submit'; ok.classList.add('primary'); }
     // Testseite: Feedback zu genau diesem Fenster, ohne es zu schließen.
-    const fb = IS_TEST && !actions.noFeedback ? iconBtn('chat', 'Feedback zu diesem Fenster', () => feedback(title)) : null;
+    const fb = HAS_FEEDBACK && !actions.noFeedback ? iconBtn('chat', 'Feedback zu diesem Fenster', () => feedback(title)) : null;
     if (fb) fb.classList.add('fbbtn');
     const form = h('form', { onsubmit: e => { e.preventDefault(); if (primary) run(primary); } },
       h('div', { class: 'dlg-head' }, x, h('h2', {}, title), fb, ok), content,
@@ -1043,7 +1055,7 @@ function render() {
   ct.replaceChildren(
     ...S.classes.map(c => pill(c, c.id === S.ui.classId, sortC,
       () => { S.ui.classId = c.id; S.ui.tabId = 'students'; rowView.hl = rowView.solo = null; save(); render(); }, () => renameClass(c))),
-    sortC ? doneBtn() : longPress(h('button', { class: 'add', title: 'Lange drücken: Reihenfolge der Klassen ändern' }, '+ Klasse'), addClass, () => startReorder('classes')));
+    sortC ? doneBtn() : !S.classes.length ? '' : longPress(h('button', { class: 'add', title: 'Lange drücken: Reihenfolge der Klassen ändern' }, '+ Klasse'), addClass, () => startReorder('classes')));
   if (sortC) makeSortable(ct, ids => {
     S.classes = ids.map(id => S.classes.find(c => c.id === id)).filter(Boolean);
     S.classOrderM = nowIso(); save();
@@ -1334,6 +1346,8 @@ function renderDrawer() {
     ...(cls ? act(cls.name + ' umbenennen', () => renameClass(cls)) : []),
     ...(cls ? act(cls.name + ' löschen', () => deleteClass(cls), true) : []),
     sec('Allgemein'),
+    ...(IS_KOLLEGEN ? act('Einführung', intro) : []),
+    ...(IS_KOLLEGEN ? act('KI-Zugangscode', kiCodeDialog) : []),
     ...act('Name in der Begrüßung', editName),
     // Schriftprobe für Punkte, Haken und Berichtigungen: in einer eigenen, großen Ansicht statt in der schmalen Leiste
     h('button', { type: 'button', class: 'row', onclick: () => { toggleDrawer(false); handDialog(); } }, 'Meine Handschrift'),
@@ -1395,10 +1409,51 @@ async function feedback(win) {
   const F = FEEDBACK_FORM, q = (id, v) => '&' + id + '=' + encodeURIComponent(v);
   window.open(F.url + q(F.art, n.kat) + q(F.bezug, n.bezug) + q(F.geraet, n.geraet) + q(F.text, n.text), '_blank');
 }
-if (IS_TEST) {
+if (HAS_FEEDBACK) {
   const fbTab = document.getElementById('fbTab');
   fbTab.hidden = false; fbTab.innerHTML = svgIcon(ICONS.chat, 18);
   fbTab.addEventListener('click', () => feedback());
+}
+
+/* ---------- Einführung (Kollegen-Seite) ----------
+   Erscheint beim ersten Öffnen und ist danach unter Einstellungen › Allgemein erreichbar.
+   Die Anleitung für den Home-Bildschirm passt sich dem Gerät an. */
+const INTRO_KEY = 'lehrerkalender' + ENV + '.intro';
+function homeHint() {
+  const ua = navigator.userAgent;
+  const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  if (installed) return 'Erledigt: Das Notenbuch liegt schon auf dem Home-Bildschirm.';
+  const ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+  if (ios) return 'In Safari auf das Teilen-Symbol tippen (Quadrat mit Pfeil nach oben), dann „Zum Home-Bildschirm“. Danach das Notenbuch immer über das neue Symbol öffnen.';
+  if (/Android/.test(ua)) return 'In Chrome oben rechts auf ⋮ tippen, dann „Zum Startbildschirm hinzufügen“ oder „App installieren“.';
+  return 'Am Laptop in Edge oder Chrome rechts in der Adressleiste auf „App installieren“ klicken. Ein Lesezeichen geht auch.';
+}
+async function intro() {
+  try { localStorage.setItem(INTRO_KEY, '1'); } catch (e) {}
+  const step = (n, title, text) => h('div', { class: 'introstep' }, h('span', { class: 'introno' }, String(n)),
+    h('div', {}, h('strong', {}, title), h('p', {}, text)));
+  await dlg('Willkommen', h('div', { class: 'intro' },
+    h('p', {}, 'Schön, dass du das Notenbuch testest! In fünf Schritten bist du startklar.'),
+    step(1, 'Auf den Home-Bildschirm legen', homeHint()),
+    step(2, 'Klasse anlegen', 'Mit „Erste Klasse anlegen“ beginnen und Schüler eintragen, weitere Klassen später über „+ Klasse“. Zum Ausprobieren gibt es auch eine Beispielklasse.'),
+    step(3, 'Abgleich einschalten', 'Rechts am Rand die Lasche öffnen, dann „Automatischer Abgleich“ und mit deinem privaten Microsoft-Konto anmelden. Deine Daten liegen dann nur auf deinen Geräten und in deinem eigenen OneDrive.'),
+    step(4, 'KI freischalten', 'In der Lasche unter „KI-Zugangscode“ den Code aus der Einladung eintragen. Dann kann die KI Klausuren vorkorrigieren und Noten aus freien Sätzen eintragen. Sie macht nur Vorschläge, du entscheidest.'),
+    step(5, 'Rückmeldung geben', 'Über die Sprechblase am rechten Rand oder oben in jedem Fenster. Fehler, Wünsche, Lob, alles hilft.'),
+    h('p', { class: 'hint' }, 'Bitte führe deine Noten während des Tests zur Sicherheit auch wie gewohnt weiter.')),
+    Object.assign([{ label: 'Schließen', value: false }, { label: 'Los geht’s', primary: true, value: true }], { noFeedback: true }));
+}
+/* KI-Zugangscode der Kollegen-Seite: liegt wie der Schlüssel nur auf diesem Gerät (kiConf). */
+async function kiCodeDialog() {
+  const conf = kiConf();
+  const inp = h('input', { type: 'text', value: conf.key || '', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' });
+  const r = await dlg('KI-Zugangscode', h('div', {}, field('Code aus der Einladung', inp),
+    h('p', { class: 'hint' }, 'Der Code bleibt nur auf diesem Gerät.')), [
+    { label: 'Abbrechen', value: null },
+    { label: 'Übernehmen', primary: true, fn: () => ({ key: inp.value.trim() }) }
+  ]);
+  if (!r) return;
+  try { localStorage.setItem(KI_KEY, JSON.stringify(Object.assign({}, conf, { on: !!r.key, key: r.key }))); } catch (e) {}
+  render();
 }
 
 /* ---------- Notizen je Schüler ----------
@@ -1686,23 +1741,39 @@ function kiRequest(cls, tab, text, colId) {
     }
   };
 }
-async function askKI(cls, tab, text, colId, key) {
-  const req = kiRequest(cls, tab, text, colId);
-  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 90000);
+/* Anfrage an die KI. Test- und produktive Seite: direkt mit dem eigenen Schlüssel der Lehrkraft.
+   Kollegen-Seite: über den kleinen Server der Lehrkraft (KI_PROXY) mit Zugangscode – kein Schlüssel in der Seite.
+   Der Server schickt Leerzeichen, solange die KI rechnet, und am Ende die Antwort mit ihrem Status (_status). */
+async function kiPost(body, key, ms) {
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), ms);
   let res;
   try {
-    res = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST', signal: ctl.signal,
-      headers: { 'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2026-10-21',
-        'anthropic-beta': 'server-side-fallback-2026-07-01', 'anthropic-dangerous-direct-browser-access': 'true' },
-      body: JSON.stringify(req.body)
-    });
-  } catch (e) { throw new Error(e.name === 'AbortError' ? 'Die KI hat zu lange gebraucht.' : 'Keine Verbindung zur KI. Ist das Internet an?'); }
+    res = IS_KOLLEGEN
+      ? await fetch(KI_PROXY, { method: 'POST', signal: ctl.signal,
+          headers: { 'content-type': 'application/json', 'x-notenbuch-code': key }, body: JSON.stringify(body) })
+      : await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', signal: ctl.signal,
+          headers: { 'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2026-10-21',
+            'anthropic-beta': 'server-side-fallback-2026-07-01', 'anthropic-dangerous-direct-browser-access': 'true' },
+          body: JSON.stringify(body) });
+  } catch (e) { clearTimeout(timer); throw new Error(e.name === 'AbortError' ? 'Die KI hat zu lange gebraucht.' : 'Keine Verbindung zur KI. Ist das Internet an?'); }
+  let msg;
+  try { msg = await res.json(); } catch (e) { msg = {}; }
   finally { clearTimeout(timer); }
-  const msg = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(res.status === 401 ? 'Der Zugangsschlüssel stimmt nicht.' : res.status === 429 ? 'Zu viele Anfragen – bitte kurz warten.' :
-    res.status === 402 || /credit/i.test((msg.error || {}).message || '') ? 'Das Guthaben beim KI-Anbieter ist aufgebraucht.' : 'Die KI meldet einen Fehler: ' + ((msg.error || {}).message || res.status));
+  const status = msg._status || res.status;
+  if (status < 200 || status > 299) {
+    const t = (msg.error || {}).message || '';
+    throw new Error(status === 401 ? (IS_KOLLEGEN ? 'Der KI-Zugangscode stimmt nicht.' : 'Der Zugangsschlüssel stimmt nicht.') :
+      status === 429 ? 'Zu viele Anfragen – bitte kurz warten.' :
+      status === 402 || /credit/i.test(t) ? (IS_KOLLEGEN ? 'Das KI-Guthaben für den Test ist aufgebraucht. Bitte der Lehrkraft Bescheid geben, die dich eingeladen hat.' : 'Das Guthaben beim KI-Anbieter ist aufgebraucht.') :
+      'Die KI meldet einen Fehler: ' + (t || status));
+  }
   if (msg.stop_reason === 'refusal') throw new Error('Die KI hat diese Anfrage abgelehnt.');
+  if (msg.stop_reason === 'max_tokens') throw new Error('Die Antwort der KI war zu lang und wurde abgeschnitten. Bitte noch einmal.');
+  return msg;
+}
+async function askKI(cls, tab, text, colId, key) {
+  const req = kiRequest(cls, tab, text, colId);
+  const msg = await kiPost(req.body, key, 90000);
   const block = (msg.content || []).find(b => b.type === 'text');
   let obj;
   try { obj = JSON.parse(block.text); } catch (e) { throw new Error('Die Antwort der KI war unvollständig. Bitte noch einmal.'); }
@@ -1900,7 +1971,7 @@ function quickPanel(cls, tab) {
   // KI-Zusatz: nur auf diesem Gerät, standardmäßig aus.
   const conf = kiConf();
   const kiOn = h('input', { type: 'checkbox', class: 'switch', role: 'switch', checked: !!conf.on });
-  const kiKey = h('input', { type: 'password', value: conf.key || '', placeholder: 'sk-ant-…', autocomplete: 'off', 'aria-label': 'Zugangsschlüssel für die KI' });
+  const kiKey = h('input', { type: 'password', value: conf.key || '', placeholder: IS_KOLLEGEN ? 'Code aus der Einladung' : 'sk-ant-…', autocomplete: 'off', 'aria-label': 'Zugangsschlüssel für die KI' });
   const kiBtn = h('button', { type: 'button' }, '✦ KI fragen');
   const kiShow = () => {
     try { localStorage.setItem(KI_KEY, JSON.stringify({ on: kiOn.checked, key: kiKey.value.trim() })); } catch (e) {}
@@ -1923,7 +1994,7 @@ function quickPanel(cls, tab) {
   tools.append(kiBtn, msg);
   const kiBox = h('details', { class: 'kibox' }, h('summary', {}, 'KI-Hilfe (Zusatz)'),
     h('label', { class: 'switchrow' }, h('span', {}, 'KI-Hilfe auf diesem Gerät', h('small', {}, 'Versteht freiere Sätze und beantwortet Fragen zu diesem Fach')), kiOn),
-    field('Zugangsschlüssel (bleibt nur auf diesem Gerät)', kiKey),
+    field(IS_KOLLEGEN ? 'KI-Zugangscode (aus der Einladung, bleibt nur auf diesem Gerät)' : 'Zugangsschlüssel (bleibt nur auf diesem Gerät)', kiKey),
     h('p', { class: 'hint' }, 'Gesendet werden: Klasse, Fach, Leistungen, Noten und Ihr Satz – Schülernamen werden vorher durch Kürzel (S1, S2 …) ersetzt. Ein falsch verstandener Name kann im Satz unverändert mitgehen. Kosten fallen beim KI-Anbieter an.'));
 
   const apply = () => {
@@ -2108,7 +2179,7 @@ function renderGrades(panel, cls, tab) {
           h('span', { class: 'wide' }, label), h('span', { class: 'narrow' }, short)), () => setView(v), () => { rowView.mask = !rowView.mask; render(); }))),
     h('span', { class: 'grow' }),
     cls.students.length && tab.columns.length ? iconBtn('voice', 'Schnelleingabe: Noten tippen oder diktieren', () => quickToggle(cls, tab)) : null,
-    auth ? iconBtn('inbox', 'Korrektur anstoßen und Ergebnisse holen', () => fetchCorrections(cls, tab)) : null,
+    (auth || IS_KOLLEGEN) ? iconBtn('inbox', IS_KOLLEGEN ? 'Klausuren von der KI vorkorrigieren lassen' : 'Korrektur anstoßen und Ergebnisse holen', () => fetchCorrections(cls, tab)) : null,
     iconBtn('export', 'CSV-Export', () => exportCsv(cls, tab, view))));
   if (QE && QE.tabId === tab.id) {
     if (tab.columns.length && cls.students.length) { panel.append(quickPanel(cls, tab)); Promise.resolve().then(quickMark); } else quickClose();
@@ -2238,7 +2309,7 @@ async function editColumn(tab, col, view) {
     { label: isNew ? 'Anlegen' : 'Speichern', primary: true, fn: () => (name.value.trim() && +factor.value > 0) ? 'ok' : KEEP }
   ];
   if (!isNew) actions.unshift({ label: 'Leistung löschen', cls: 'danger left', value: 'del' });
-  if (!isNew) actions.unshift({ label: 'Überprüfung erstellen', value: 'mk' });   // steht über „Leistung löschen“
+  if (!isNew && !IS_KOLLEGEN) actions.unshift({ label: 'Überprüfung erstellen', value: 'mk' });   // steht über „Leistung löschen“
   if (!isNew && col.exam) actions.push({ label: 'Erwartungshorizont bearbeiten', value: 'exam' });
   const r = await dlg(isNew ? 'Neue Leistung' : 'Leistung bearbeiten',
     h('div', {}, field('Bezeichnung', name),
@@ -2435,10 +2506,10 @@ async function backupDialog() {
 
 /* ---------- Automatischer Abgleich mit OneDrive ---------- */
 const CLIENT_ID = '4f8b18df-b021-4eb5-be30-59f8c0ed1fb1';
-const REDIRECT = IS_TEST ? 'https://djoma1609.github.io/Notenbuch-Test/' : 'https://djoma1609.github.io/Notenbuch/';
+const REDIRECT = IS_TEST ? 'https://djoma1609.github.io/Notenbuch-Test/' : IS_KOLLEGEN ? 'https://djoma1609.github.io/Notenbuch-Kollegen/' : 'https://djoma1609.github.io/Notenbuch/';
 const AUTH_URL = 'https://login.microsoftonline.com/consumers/oauth2/v2.0/';
 const SCOPE = 'Files.ReadWrite.AppFolder offline_access';
-const FILE_URL = 'https://graph.microsoft.com/v1.0/me/drive/special/approot:/' + (IS_TEST ? 'notenbuch-test-daten.js' : 'notenbuch-daten.js');
+const FILE_URL = 'https://graph.microsoft.com/v1.0/me/drive/special/approot:/' + (IS_TEST ? 'notenbuch-test-daten.js' : IS_KOLLEGEN ? 'notenbuch-kollegen-daten.js' : 'notenbuch-daten.js');
 const AUTH_KEY = 'lehrerkalender' + ENV + '.auth', PKCE_KEY = 'lehrerkalender' + ENV + '.pkce';
 const canSync = (location.origin + location.pathname).startsWith(REDIRECT);
 
@@ -2600,7 +2671,7 @@ const cloud = {
    Zelle „<Spalte>:d:<Seite>“ mit dem Dateinamen. Jede Seite ist eine eigene Zelle, damit der
    Abgleich Seiten von mehreren Geräten zusammenführt. Solange ein Bild noch nicht hochgeladen
    ist, wartet es im Speicher dieses Geräts (IndexedDB) – so geht ohne Internet nichts verloren. */
-const SCAN_DIR = 'https://graph.microsoft.com/v1.0/me/drive/special/approot:/' + (IS_TEST ? 'Scans-Test' : 'Scans') + '/';
+const SCAN_DIR = 'https://graph.microsoft.com/v1.0/me/drive/special/approot:/' + ('Scans' + SFX) + '/';
 const SCAN_DEL_KEY = KEY + '.scandel';
 let scanDbP = null, scanBusy = false, scanAgain = false;
 function scanDb() {
@@ -3282,7 +3353,7 @@ async function editExam(tab, col, draft) {
   };
   readBtn.addEventListener('click', async () => {
     const key = (kiConf().key || '').trim();
-    if (!key) { solMsg.textContent = 'Dafür den Zugangsschlüssel in der Schnelleingabe unter „KI-Hilfe“ eintragen.'; return; }
+    if (!key) { solMsg.textContent = IS_KOLLEGEN ? 'Dafür in den Einstellungen (Lasche rechts) den „KI-Zugangscode“ eintragen.' : 'Dafür den Zugangsschlüssel in der Schnelleingabe unter „KI-Hilfe“ eintragen.'; return; }
     const filled = ex.tasks.some(t => (t.exp || '').trim()) || ex.tasks.length > 1;
     if (filled && !await confirmDlg('Aufgaben übernehmen', 'Die KI liest die Musterlösung und ersetzt die Aufgaben. Schon vergebene Punkte passen dann nicht mehr zu den Aufgaben. Weiter?', 'Ersetzen')) return;
     readBtn.disabled = true; solMsg.textContent = 'Die KI liest die Musterlösung …';
@@ -3737,23 +3808,9 @@ async function examImage(name, deg, label) {
   } finally { URL.revokeObjectURL(url); }
 }
 async function examCall(system, schema, content, key) {
-  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 240000);
-  let res;
-  try {
-    res = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST', signal: ctl.signal,
-      headers: { 'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2026-10-21',
-        'anthropic-beta': 'server-side-fallback-2026-07-01', 'anthropic-dangerous-direct-browser-access': 'true' },
-      body: JSON.stringify({ model: 'claude-opus-5-5', max_tokens: 8000, fallbacks: 'default', system,
-        output_config: { effort: 'medium', format: { type: 'json_schema', schema } },
-        messages: [{ role: 'user', content }] })
-    });
-  } catch (e) { throw new Error(e.name === 'AbortError' ? 'Die KI hat zu lange gebraucht.' : 'Keine Verbindung zur KI. Ist das Internet an?'); }
-  finally { clearTimeout(timer); }
-  const msg = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(res.status === 401 ? 'Der Zugangsschlüssel stimmt nicht.' : res.status === 429 ? 'Zu viele Anfragen – bitte kurz warten.' :
-    res.status === 402 || /credit/i.test((msg.error || {}).message || '') ? 'Das Guthaben beim KI-Anbieter ist aufgebraucht.' : 'Die KI meldet einen Fehler: ' + ((msg.error || {}).message || res.status));
-  if (msg.stop_reason === 'refusal') throw new Error('Die KI hat diese Anfrage abgelehnt.');
+  const msg = await kiPost({ model: 'claude-opus-5-5', max_tokens: 8000, fallbacks: 'default', system,
+    output_config: { effort: 'medium', format: { type: 'json_schema', schema } },
+    messages: [{ role: 'user', content }] }, key, 300000);
   try { return JSON.parse((msg.content || []).find(b => b.type === 'text').text); } catch (e) { throw new Error('Die Antwort der KI war unvollständig. Bitte noch einmal.'); }
 }
 /* Schickt Erwartungshorizont, Musterlösung und Seiten an die KI – ohne Namen, die Arbeit heißt nur S1, S2 … */
@@ -3961,7 +4018,7 @@ function examDialog(cls, tab, st, col) {
       kiMsg].filter(Boolean));
     if (!pages.length) kiMsg.textContent = col.scan ? 'Noch kein Scan – die KI braucht die Seiten.' : '';
     else if (k && !kiMsg.dataset.busy) kiMsg.textContent = 'Vorschlag ' + (k.von ? 'von ' + k.von + ' ' : '') + 'vom ' + fmtTs(k.at) + (k.g ? ' · Rückmeldung: ' + k.g : '');
-    else if (!key) kiMsg.textContent = 'Noch kein Vorschlag. Korrigieren lassen: Arbeiten in den OneDrive-Ordner „Klausuren“ legen und Claude am Laptop Bescheid geben, danach oben „Korrekturen holen“.';
+    else if (!key) kiMsg.textContent = IS_KOLLEGEN ? 'Noch kein Vorschlag. Für die KI in den Einstellungen (Lasche rechts) den „KI-Zugangscode“ eintragen.' : 'Noch kein Vorschlag. Korrigieren lassen: Arbeiten in den OneDrive-Ordner „Klausuren“ legen und Claude am Laptop Bescheid geben, danach oben „Korrekturen holen“.';
   };
   const runKi = async () => {
     kiMsg.dataset.busy = '1'; kiMsg.textContent = 'Die KI liest die Arbeit … (dauert etwa eine Minute)';
@@ -4447,7 +4504,7 @@ function examAcceptAll(cls, tab, col) {
    Beim Holen werden die Dateien (PDF oder Bild) zu Scan-Seiten des Schülers, die Vorschläge stehen im
    Korrekturfenster. Eingetragen wird nichts – das macht die Lehrkraft. Danach wird der Auftrag als
    erledigt umbenannt, die Kopien im Eingang werden entfernt (die Originale bleiben in „Klausuren“). */
-const INBOX = 'https://graph.microsoft.com/v1.0/me/drive/special/approot:/' + (IS_TEST ? 'Korrektur-Eingang-Test' : 'Korrektur-Eingang');
+const INBOX = 'https://graph.microsoft.com/v1.0/me/drive/special/approot:/' + ('Korrektur-Eingang' + SFX);
 async function inboxList(token) {
   const r = await fetch(INBOX + ':/children?$top=999', { headers: { Authorization: 'Bearer ' + token } });
   if (r.status === 404) return [];
@@ -4468,8 +4525,8 @@ async function inboxPages(item) {
    zum Erwartungshorizont der Leistung (kommt über „Korrekturen holen“). Auftrag je Leistung:
    Pruefung-Auftraege\<Leistung>.json = { art: "erstellen" | "sichten" | "abschliessen", klasse, fach, leistung,
      kopf: { fach, klasse, titel, thema }, wunsch, dauer, punkte, stufen, material: [{ datei, drehung }], datei? } */
-const MK_ROOT = 'https://graph.microsoft.com/v1.0/me/drive/special/approot:/' + (IS_TEST ? 'Pruefungen-Test' : 'Pruefungen') + '/';
-const MK_ORDERS = 'https://graph.microsoft.com/v1.0/me/drive/special/approot:/' + (IS_TEST ? 'Pruefung-Auftraege-Test' : 'Pruefung-Auftraege') + '/';
+const MK_ROOT = 'https://graph.microsoft.com/v1.0/me/drive/special/approot:/' + ('Pruefungen' + SFX) + '/';
+const MK_ORDERS = 'https://graph.microsoft.com/v1.0/me/drive/special/approot:/' + ('Pruefung-Auftraege' + SFX) + '/';
 async function mkFiles(col) {
   const r = await fetch(MK_ROOT + encodeURIComponent(col.id) + ':/children?$top=200', { headers: { Authorization: 'Bearer ' + await getToken() } });
   if (r.status === 404) return [];
@@ -4640,7 +4697,7 @@ async function mkDialog(tab, col) {
    („Korrektur-Auftraege“). Claude am Laptop findet ihn, sortiert die Seiten in OneDrive\Klausuren,
    korrigiert und legt die Vorschläge in den Eingang. Seiten, die noch auf diesem Gerät warten,
    werden vorher hochgeladen. */
-const ORDERS = 'https://graph.microsoft.com/v1.0/me/drive/special/approot:/' + (IS_TEST ? 'Korrektur-Auftraege-Test' : 'Korrektur-Auftraege') + '/';
+const ORDERS = 'https://graph.microsoft.com/v1.0/me/drive/special/approot:/' + ('Korrektur-Auftraege' + SFX) + '/';
 async function orderCorrection(cls, tab, col) {
   const studs = cls.students.map((s, i) => ({ s, kz: 'S' + (i + 1), pages: scanPages(tab, s.id, col.id) })).filter(x => x.pages.length);
   if (!studs.length) throw new Error('Noch keine Arbeit gescannt.');
@@ -4665,7 +4722,59 @@ async function orderCorrection(cls, tab, col) {
   col.ordered = nowIso(); col.m = nowIso(); save();
   return studs.length;
 }
+/* Kollegen-Seite: Statt des Laptops prüft die KI alle gescannten Arbeiten einer Leistung nacheinander
+   (über den Server der Lehrkraft, ohne Namen). Die Vorschläge stehen danach im Korrekturfenster; eingetragen
+   wird nichts, bis die Lehrkraft übernimmt. */
+async function kiBatch(cls, tab) {
+  const key = (kiConf().key || '').trim();
+  const cols = tab ? tab.columns.filter(c => c.scan) : [];
+  let busy = false;
+  const runBox = h('div', {}, !key ? h('p', { class: 'hint' }, 'Zuerst in den Einstellungen (Lasche rechts) den „KI-Zugangscode“ eintragen.') :
+    cols.length ? cols.map(col => {
+      const withPages = () => cls.students.filter(s => scanPages(tab, s.id, col.id).length);
+      const open = () => withPages().filter(s => !getCell(tab, s.id, col.id + ':k'));
+      const st = h('span', { class: 'hint' });
+      const btn = h('button', { type: 'button', class: 'primary' }, 'KI prüfen lassen');
+      const show = () => {
+        const n = withPages().length, o = open().length;
+        st.textContent = !col.exam ? 'Zuerst in der Leistung „Leistung korrigieren“ einschalten und den Erwartungshorizont anlegen.' :
+          n + ' von ' + cls.students.length + ' Arbeiten gescannt · ' + (o ? o + ' noch ohne KI-Vorschlag' : 'alle mit KI-Vorschlag');
+        btn.disabled = busy || !col.exam || !col.exam.tasks.length || !o;
+      };
+      btn.addEventListener('click', async () => {
+        const list = open(); if (!list.length) return;
+        busy = true; btn.disabled = true;
+        let ok = 0; const bad = [];
+        for (let i = 0; i < list.length; i++) {
+          const s = list[i];
+          st.textContent = 'Arbeit ' + (i + 1) + ' von ' + list.length + ' … (je etwa eine Minute, Fenster bitte offen lassen)';
+          try {
+            const k = await examAskKI(cls, tab, s, col, scanPages(tab, s.id, col.id), key);
+            setCell(tab, s.id, col.id + ':k', k); save(); ok++;
+          } catch (e) { bad.push('S' + (cls.students.indexOf(s) + 1) + ': ' + e.message); if (/Zugangscode|Guthaben|Internet/.test(e.message)) break; }
+        }
+        busy = false; render(); show(); drawAccept();
+        st.textContent = ok + ' Arbeiten geprüft.' + (bad.length ? ' Nicht geklappt – ' + bad.join(' · ') : ' Die Vorschläge stehen im Korrekturfenster (Feld „P“).');
+      });
+      show();
+      return h('div', { class: 'exrow inboxrow' }, h('span', { class: 'grow' }, h('b', {}, col.name), h('br'), st), btn);
+    }) : h('p', { class: 'hint' }, 'In diesem Fach hat noch keine Leistung „Scans ablegen“.'));
+  const acceptBox = h('div', {});
+  const drawAccept = () => {
+    const list = tab ? tab.columns.filter(c => c.exam && examPending(cls, tab, c).length) : [];
+    acceptBox.replaceChildren(...(list.length ? list.map(col => {
+      const n = examPending(cls, tab, col).length;
+      return h('div', { class: 'exrow inboxrow' }, h('span', { class: 'grow' }, h('b', {}, col.name), h('br'),
+        h('span', { class: 'hint' }, n + ' Vorschläge offen. Gelb markierte Schüler bitte danach einzeln ansehen.')),
+        h('button', { type: 'button', class: 'primary', onclick: () => { examAcceptAll(cls, tab, col); drawAccept(); } }, 'Alle übernehmen'));
+    }) : [h('p', { class: 'hint' }, 'Keine offenen Vorschläge.')]));
+  };
+  drawAccept();
+  return dlg('Korrektur', h('div', {}, h('h3', { class: 'sec' }, 'KI vorkorrigieren lassen'), runBox,
+    h('h3', { class: 'sec low' }, 'Punkte und Noten übernehmen'), acceptBox), [{ label: 'Schließen', value: null }]);
+}
 async function fetchCorrections(cls, tab) {
+  if (IS_KOLLEGEN) return kiBatch(cls, tab);
   if (!auth) { alert('Zum Korrigieren bitte zuerst bei OneDrive anmelden.'); return; }
   if (!navigator.onLine) { alert('Ohne Internet geht das gerade nicht.'); return; }
   const msg = h('p', { class: 'hint' }, 'Suche im OneDrive …'), box = h('div', {});
@@ -5237,6 +5346,7 @@ addEventListener('resize', () => { if (Math.abs((document.getElementById('season
 document.getElementById('greet').addEventListener('click', editName);
 greet();
 startSync();
+if (IS_KOLLEGEN) { let seen = null; try { seen = localStorage.getItem(INTRO_KEY); } catch (e) {} if (!seen) setTimeout(intro, 700); }
 </script>
 </body>
 </html>
