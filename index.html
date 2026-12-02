@@ -2310,7 +2310,7 @@ async function editColumn(tab, col, view) {
     { label: isNew ? 'Anlegen' : 'Speichern', primary: true, fn: () => (name.value.trim() && +factor.value > 0) ? 'ok' : KEEP }
   ];
   if (!isNew) actions.unshift({ label: 'Leistung löschen', cls: 'danger left', value: 'del' });
-  if (!isNew && !IS_KOLLEGEN) actions.unshift({ label: 'Überprüfung erstellen', value: 'mk' });   // steht über „Leistung löschen“
+  if (!isNew) actions.unshift({ label: 'Überprüfung erstellen', value: 'mk' });   // steht über „Leistung löschen“
   if (!isNew && col.exam) actions.push({ label: 'Erwartungshorizont bearbeiten', value: 'exam' });
   const r = await dlg(isNew ? 'Neue Leistung' : 'Leistung bearbeiten',
     h('div', {}, field('Bezeichnung', name),
@@ -4553,6 +4553,189 @@ async function mkFiles(col) {
   if (!r.ok) throw await httpError(r);
   return ((await r.json()).value || []).filter(x => x.file).sort((a, b) => (b.lastModifiedDateTime || '').localeCompare(a.lastModifiedDateTime || ''));
 }
+
+/* ---------- Überprüfung erstellen ohne Laptop (Kollegen-Seite) ----------
+   Gleicher Ablauf wie am Laptop, aber alles im Browser: Die KI (über den Server, mit Zugangscode) entwirft
+   eine Beschreibung der Arbeit wie word-bauen.ps1 sie kennt; daraus baut das Notenbuch selbst die Word-Dateien
+   (Überprüfung und Erwartungshorizont mit fester Kopfzeile) und legt sie im OneDrive-Ordner der Leistung ab.
+   „Sichten“ liest eine hochgeladene Fassung (Text, Änderungen, Kommentare) und legt einen überarbeiteten
+   Vorschlag samt Hinweisen dazu. „Abschließen“ macht die Fassung direkt zum Erwartungshorizont der Leistung. */
+const JSZIP_URL = 'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js';
+async function mkZip() {
+  if (!window.JSZip) { try { await loadScript(JSZIP_URL); } catch (e) { throw new Error('Word-Dateien gehen nur mit Internet.'); } }
+  return window.JSZip;
+}
+const mkPkt = p => p == null || p === '' ? '' : String(Math.round(+p * 100) / 100).replace('.', ',');
+const mkSum = spec => (spec.aufgaben || []).reduce((s, a) => s + (+((a.stufen && a.stufen.length > 1) ? a.stufen[a.stufen.length - 1].punkte : a.punkte) || 0), 0);
+/* Word-Datei aus der Beschreibung bauen (Aufbau wie word-bauen.ps1: Kopfzeile 3×3, Aufgaben, Linien/Kästchen, Stufen nebeneinander). */
+async function mkDocx(spec, erw) {
+  const Z = await mkZip();
+  const X = t => String(t == null ? '' : t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const GRAU = 'A6A6A6', BLAU = '003366';
+  const run = (t, o = {}) => '<w:r><w:rPr>' + (o.b ? '<w:b/>' : '') + (o.c ? '<w:color w:val="' + o.c + '"/>' : '') + '<w:sz w:val="' + (o.sz || 22) + '"/></w:rPr>' +
+    String(t == null ? '' : t).split('\n').map(x => '<w:t xml:space="preserve">' + X(x) + '</w:t>').join('<w:br/>') + '</w:r>';
+  const par = (t, o = {}) => '<w:p><w:pPr>' + (o.keep ? '<w:keepNext/>' : '') + '<w:spacing w:before="' + (o.before || 0) + '" w:after="' + (o.after == null ? 80 : o.after) + '"/>' +
+    (o.jc ? '<w:jc w:val="' + o.jc + '"/>' : '') + '</w:pPr>' + (t === '' ? '' : run(t, o)) + '</w:p>';
+  const tiny = '<w:p><w:pPr><w:spacing w:before="0" w:after="0"/><w:rPr><w:sz w:val="4"/></w:rPr></w:pPr></w:p>';
+  const border = (sz, c) => ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map(s => '<w:' + s + ' w:val="single" w:sz="' + sz + '" w:color="' + c + '"/>').join('');
+  const lines = n => '<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders><w:insideH w:val="single" w:sz="4" w:color="' + GRAU + '"/><w:bottom w:val="single" w:sz="4" w:color="' + GRAU + '"/></w:tblBorders></w:tblPr>' +
+    Array.from({ length: Math.max(1, n) }, () => '<w:tr><w:trPr><w:trHeight w:val="454" w:hRule="exact"/></w:trPr><w:tc><w:tcPr><w:tcW w:w="5000" w:type="pct"/></w:tcPr>' + tiny + '</w:tc></w:tr>').join('') + '</w:tbl>';
+  const grid = (rows, cols) => '<w:tbl><w:tblPr><w:tblLayout w:type="fixed"/><w:tblBorders>' + border(4, GRAU) + '</w:tblBorders></w:tblPr><w:tblGrid>' + '<w:gridCol w:w="283"/>'.repeat(cols) + '</w:tblGrid>' +
+    Array.from({ length: Math.max(2, rows) }, () => '<w:tr><w:trPr><w:trHeight w:val="283" w:hRule="exact"/></w:trPr>' + ('<w:tc><w:tcPr><w:tcW w:w="283" w:type="dxa"/></w:tcPr>' + tiny + '</w:tc>').repeat(cols) + '</w:tr>').join('') + '</w:tbl>';
+  const answer = (an, cols, dflt) => !an || an.art === 'linien' ? lines(an && an.n ? an.n : dflt) : an.art === 'kaestchen' ? grid(an.n || 6, cols) : '';
+  const teil = t => (t.text || '') + (t.punkte != null && t.punkte !== '' ? '  (' + mkPkt(t.punkte) + ' P.)' : '');
+  const k = spec.kopf || {}, L = (spec.stufen || []).filter(Boolean), total = mkSum(spec);
+  const cell = (t, o = {}) => '<w:tc><w:tcPr><w:tcW w:w="1666" w:type="pct"/><w:vAlign w:val="center"/></w:tcPr>' + par(t, Object.assign({ after: 0 }, o)) + '</w:tc>';
+  const row = cs => '<w:tr><w:trPr><w:trHeight w:val="482"/></w:trPr>' + cs.join('') + '</w:tr>';
+  let body = '<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders>' + border(8, '000000') + '</w:tblBorders><w:tblCellMar><w:left w:w="100" w:type="dxa"/><w:right w:w="100" w:type="dxa"/></w:tblCellMar></w:tblPr>' +
+    row([cell(((k.fach || '') + ' ' + (k.klasse || '')).trim(), { b: true }), cell((erw ? 'Erwartungshorizont – ' : '') + (k.titel || ''), { b: true, sz: 26, jc: 'center' }), cell('Datum:')]) +
+    row([cell('Name:'), cell(k.thema ? 'Thema: ' + k.thema : ''), cell('Klasse: ' + (k.klasse || ''))]) +
+    row([cell('Punkte:          von ' + mkPkt(total)), cell('Note:'), cell('Unterschrift:')]) + '</w:tbl>' + par('');
+  if (spec.hinweis) body += par(spec.hinweis, { sz: 20, after: 120 });
+  if (L.length > 1 && !erw) body += par('Entscheide dich bei jeder Aufgabe neu für eine Stufe (' + L.map(l => l.name + ' „' + (l.farbe || '') + '“').join(', ') + ') und kreuze das Kästchen an.', { sz: 20, after: 120 });
+  if (L.length > 1 && erw) body += par('Stufen: ' + L.map(l => l.name + ' („' + (l.farbe || '') + '“, nur diese Stufe: höchstens Note ' + l.best + ')').join('; '), { sz: 20, after: 120 });
+  (spec.aufgaben || []).forEach((a, i) => {
+    const sv = (a.stufen || []).filter(Boolean), diff = sv.length > 1;
+    body += par('Aufgabe ' + (i + 1) + ': ' + (a.titel || '') + '  (' + (diff ? sv.map(v => mkPkt(v.punkte)).join(' / ') : mkPkt(a.punkte)) + ' P.)', { b: true, sz: 24, before: 200, after: 60, keep: true });
+    if (!diff) {
+      if (a.text) body += par(a.text);
+      (a.teile || []).forEach(t => { body += par(teil(t)); });
+      body += erw ? par('Erwartung: ' + (a.erwartung || ''), { c: BLAU, after: 120 }) : answer(a.antwort, 34, 4) + par('');
+    } else {
+      const w = Math.floor(5000 / sv.length);
+      body += '<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders>' + border(4, '000000') + '</w:tblBorders><w:tblCellMar><w:left w:w="100" w:type="dxa"/><w:right w:w="100" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tr>' + sv.map((v, j) => {
+        const lv = L[j] || {};
+        let c = par('„' + (lv.farbe || lv.name || '') + '“  ' + (erw ? '' : '☐  ') + '(' + mkPkt(v.punkte) + ' P.)', { b: true, after: 60 });
+        if (v.text) c += par(v.text, { after: 60 });
+        (v.teile || []).forEach(t => { c += par(teil(t), { after: 60 }); });
+        c += erw ? par('Erwartung: ' + (v.erwartung || ''), { c: BLAU, after: 60 }) : answer(v.antwort, Math.floor(16 / sv.length * 2), 5) + tiny;
+        return '<w:tc><w:tcPr><w:tcW w:w="' + w + '" w:type="pct"/></w:tcPr>' + c + '</w:tc>';
+      }).join('') + '</w:tr></w:tbl>' + par('');
+    }
+  });
+  body += erw ? par('Gesamt: ' + mkPkt(total) + ' Punkte', { b: true }) : par(spec.schluss || 'Viel Erfolg!', { b: true, jc: 'center', before: 240 });
+  const doc = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' + body +
+    '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="850" w:right="1020" w:bottom="850" w:left="1134" w:header="567" w:footer="567" w:gutter="0"/></w:sectPr></w:body></w:document>';
+  const z = new Z();
+  z.file('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>');
+  z.file('_rels/.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>');
+  z.file('word/_rels/document.xml.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>');
+  z.file('word/styles.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Calibri" w:cs="Calibri"/><w:sz w:val="22"/><w:lang w:val="de-DE"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="80" w:line="259" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Standard"><w:name w:val="Normal"/></w:style></w:styles>');
+  z.file('word/document.xml', doc);
+  return z.generateAsync({ type: 'blob', compression: 'DEFLATE', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
+}
+/* Text einer Word-Datei: Absätze, Tabellenzellen mit „|“, eingefügte und gestrichene Stellen, Kommentare. */
+async function mkDocxText(blob) {
+  const Z = await mkZip(), z = await Z.loadAsync(blob);
+  const xml = await (z.file('word/document.xml') || { async: async () => '' }).async('string');
+  const dom = new DOMParser().parseFromString(xml, 'application/xml'), W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+  const txt = el => { let s = ''; el.querySelectorAll('*').forEach(n => { if (n.namespaceURI !== W) return;
+    if (n.localName === 't') s += n.closest && n.parentNode.parentNode && n.parentNode.parentNode.localName === 'del' ? '' : n.textContent;
+    else if (n.localName === 'delText') s += '[gestrichen: ' + n.textContent + ']'; else if (n.localName === 'tab') s += ' '; else if (n.localName === 'br') s += ' / '; }); return s; };
+  const out = [];
+  const walk = el => { for (const n of el.children) {
+    if (n.localName === 'p') { const t = txt(n).trim(); if (t) out.push((n.getElementsByTagNameNS(W, 'ins').length ? '' : '') + t); }
+    else if (n.localName === 'tbl') { for (const tr of n.children) if (tr.localName === 'tr') { const cs = [...tr.children].filter(c => c.localName === 'tc').map(c => { const keep = out.length; walk(c); return out.splice(keep).join(' / '); }); if (cs.some(Boolean)) out.push(cs.join(' | ')); } }
+    else if (n.children && n.children.length) walk(n); } };
+  walk(dom.documentElement);
+  const cf = z.file('word/comments.xml');
+  if (cf) { const cd = new DOMParser().parseFromString(await cf.async('string'), 'application/xml'); const cs = [...cd.getElementsByTagNameNS(W, 'comment')].map(c => 'Kommentar: ' + txt(c).trim()).filter(t => t.length > 11); if (cs.length) out.push('', ...cs); }
+  return out.join('\n');
+}
+const MK_SYSTEM = `Du erstellst für eine Lehrkraft eine schriftliche Überprüfung (Test, Hausübung oder Klassenarbeit) und den Erwartungshorizont dazu. Du antwortest mit einer Beschreibung der Arbeit; das Notenbuch baut daraus die Word-Dateien mit fester Kopfzeile.
+- Lies das Material (Scans der bearbeiteten Arbeitsblätter oder Buchseiten) genau: welche Inhalte, Aufgabentypen und Schwierigkeit wurden geübt. Frag genau diese Inhalte ab. Wünsche der Lehrkraft haben Vorrang.
+- Umfang passend zur Dauer: Faustregel 1 bis 1,5 Punkte je Minute. Ist eine Gesamtpunktzahl vorgegeben, genau diese.
+- Aufgaben vom Leichten zum Schweren, klare Arbeitsaufträge mit Operatoren (nenne, beschreibe, berechne, begründe …). Teilaufgaben mit eigenen Punkten in „teile“ (Text beginnt mit a), b) …). Punkte in halben Schritten.
+- Antwortplatz: Mathe meist „kaestchen“ (n = Zahl der Kästchenzeilen), Text „linien“ (n = Zahl der Linien), „keine“ wenn auf dem Blatt angekreuzt oder eingetragen wird (dann die Lücken im Text als ____ ).
+- Erwartung je Aufgabe: die vollständige erwartete Lösung mit Punkten je Schritt bzw. je Teilaufgabe, z. B. „a) x = 5 (1 P.: Umformen 0,5, Ergebnis 0,5)“.
+- Stufen (nur wenn welche vorgegeben sind): Aufgaben „für alle“ haben „stufen“ leer. Sonst je Aufgabe genau eine Fassung je Stufe in derselben Reihenfolge (leicht zuerst): gleiches Thema, leichtere Zahlen oder mehr Hilfe. Punkte der schwersten Stufe in „punkte“ der Aufgabe wiederholen. Wähle die Punkte der leichteren Stufen so, dass „nur leichte Stufe, alles richtig“ zusammen mit den Aufgaben für alle genau die vorgegebene beste Note ergibt. Notenschlüssel: Note 1 ab 87 %, 2 ab 73 %, 3 ab 59 %, 4 ab 45 %, 5 ab 18 %, darunter 6; Tendenz + und − in Dritteln der Stufe.
+- Ohne Stufen ist „stufen“ bei jeder Aufgabe leer.
+- „hinweis“: ein kurzer Satz unter der Kopfzeile (z. B. Hilfsmittel) oder leer. „schluss“: z. B. „Viel Erfolg!“.
+- „hinweise_lehrkraft“: kurz, Deutsch, ohne Fachbegriffe – Aufbau, Punkte, beste Note je Stufe, was bewusst so gewählt ist, offene Fragen.
+- Rechtschreibung und Zeichensetzung fehlerfrei.`;
+const MK_ANS = { type: 'object', additionalProperties: false, required: ['art', 'n'], properties: { art: { type: 'string', enum: ['linien', 'kaestchen', 'keine'] }, n: { type: 'integer' } } };
+const MK_TEILE = { type: 'array', items: { type: 'object', additionalProperties: false, required: ['text', 'punkte'], properties: { text: { type: 'string' }, punkte: { type: 'number' } } } };
+const MK_SCHEMA = {
+  type: 'object', additionalProperties: false, required: ['hinweis', 'schluss', 'aufgaben', 'hinweise_lehrkraft'],
+  properties: {
+    hinweis: { type: 'string' }, schluss: { type: 'string' }, hinweise_lehrkraft: { type: 'string' },
+    aufgaben: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['titel', 'punkte', 'text', 'teile', 'antwort', 'erwartung', 'stufen'],
+      properties: { titel: { type: 'string' }, punkte: { type: 'number' }, text: { type: 'string' }, teile: MK_TEILE, antwort: MK_ANS, erwartung: { type: 'string' },
+        stufen: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['punkte', 'text', 'teile', 'antwort', 'erwartung'],
+          properties: { punkte: { type: 'number' }, text: { type: 'string' }, teile: MK_TEILE, antwort: MK_ANS, erwartung: { type: 'string' } } } } } } }
+  }
+};
+const MK_FINAL_SCHEMA = {
+  type: 'object', additionalProperties: false, required: ['text', 'aufgaben'],
+  properties: { text: { type: 'string' }, aufgaben: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['name', 'punkte', 'lmax', 'erwartung'],
+    properties: { name: { type: 'string' }, punkte: { type: 'number' }, lmax: { type: 'array', items: { type: 'number' } }, erwartung: { type: 'string' } } } } }
+};
+async function mkKIJson(system, schema, content) {
+  const key = (kiConf().key || '').trim();
+  if (!key) throw new Error('Dafür in den Einstellungen (Lasche rechts) den „KI-Zugangscode“ eintragen.');
+  const msg = await kiPost({ model: 'claude-opus-5-5', max_tokens: 16000, fallbacks: 'default', system,
+    output_config: { effort: 'medium', format: { type: 'json_schema', schema } }, messages: [{ role: 'user', content }] }, key, 420000);
+  try { return JSON.parse((msg.content || []).find(b => b.type === 'text').text); } catch (e) { throw new Error('Die Antwort der KI war unvollständig. Bitte noch einmal.'); }
+}
+async function mkPut(col, name, body, type) {
+  const r = await fetch(MK_ROOT + encodeURIComponent(col.id) + '/' + name.split('/').map(encodeURIComponent).join('/') + ':/content', { method: 'PUT',
+    headers: { Authorization: 'Bearer ' + await getToken(), 'Content-Type': type }, body });
+  if (!r.ok) throw await httpError(r);
+}
+const MK_DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+/* Ein Auftrag aus dem Fenster „Überprüfung erstellen“, direkt mit der KI erledigt. */
+async function mkKI(cls, tab, col, mk, job, files) {
+  if (!auth || !navigator.onLine) throw new Error('Dafür bitte mit Internet bei OneDrive anmelden.');
+  const stamp = new Date().toLocaleString('sv').slice(0, 16).replace(' ', ' ').replace(':', '-');
+  const angaben = 'Fach: ' + job.kopf.fach + '\nKlasse: ' + job.kopf.klasse + '\nTitel: ' + job.kopf.titel + '\nThema: ' + (job.kopf.thema || '(frei)') +
+    '\nArt: ' + (job.klausur ? 'Klassenarbeit/Klausur' : 'Test oder Hausübung') + '\nDauer: ' + (job.dauer ? job.dauer + ' Minuten' : '(nicht angegeben)') +
+    '\nGesamtpunkte: ' + (job.punkte || '(frei, nach der Dauer)') +
+    '\nStufen: ' + (job.stufen ? job.stufen.map((l, i) => i + ' = ' + l.name + ' („' + (l.farbe || '') + '“, nur diese Stufe: höchstens Note ' + l.best + ')').join('; ') : 'keine') +
+    '\nWünsche: ' + (job.wunsch || '(keine)');
+  const loadF = async f => { const r = await fetch(f['@microsoft.graph.downloadUrl']); if (!r.ok) throw new Error('„' + f.name + '“ konnte nicht geladen werden.'); return r.blob(); };
+  const save2 = async (spec, label) => {
+    spec.kopf = Object.assign({}, job.kopf, { punkte: mkSum(spec) }); spec.stufen = job.stufen || [];
+    const v = (mk.v || 0) + 1;
+    await mkPut(col, label + ' v' + v + '.docx', await mkDocx(spec, false), MK_DOCX);
+    await mkPut(col, 'Erwartungshorizont v' + v + '.docx', await mkDocx(spec, true), MK_DOCX);
+    await mkPut(col, 'Hinweise v' + v + '.txt', (spec.hinweise_lehrkraft || '').trim() || 'Keine Hinweise.', 'text/plain; charset=utf-8');
+    await mkPut(col, '_ki/spec-v' + v + '.json', JSON.stringify(spec), 'application/json');
+    mk.v = v; mk.spec = v;
+  };
+  if (job.art === 'erstellen') {
+    const content = [{ type: 'text', text: 'Bitte erstelle die Überprüfung.\n\n' + angaben + (job.material.length ? '\n\nDanach folgen ' + job.material.length + ' Seite(n) Material.' : '\n\nKein Material – nur nach den Angaben.') }];
+    for (let i = 0; i < job.material.length; i++) content.push(...await examImage(job.material[i].datei, job.material[i].drehung, 'Material Seite ' + (i + 1)));
+    await save2(await mkKIJson(MK_SYSTEM, MK_SCHEMA, content), 'Überprüfung');
+    return;
+  }
+  let f = files.find(x => x.name === job.datei);
+  if (!f) { files = await mkFiles(col); f = files.find(x => x.name === job.datei); }   // eben hochgeladen
+  if (!f) throw new Error('Die Datei „' + job.datei + '“ wurde nicht gefunden.');
+  const text = await mkDocxText(await loadF(f));
+  if (job.art === 'sichten') {
+    let last = '';
+    if (mk.spec) { try { const r = await fetch(MK_ROOT + encodeURIComponent(col.id) + '/_ki/spec-v' + mk.spec + '.json:/content', { headers: { Authorization: 'Bearer ' + await getToken() } }); if (r.ok) last = await r.text(); } catch (e) {} }
+    const spec = await mkKIJson(MK_SYSTEM + `
+SICHTEN: Die Lehrkraft hat die Fassung in Word überarbeitet und hochgeladen (Text unten, mit ihren Änderungen und Kommentaren). Übernimm ihre Änderungen und Kommentare vollständig. Prüfe dann: Passen Aufgaben zum Material und zur Dauer? Stimmen Punkte, Summen und die beste Note je Stufe? Sind Arbeitsaufträge eindeutig, Rechtschreibung korrekt, Lösungen im Erwartungshorizont richtig und vollständig? Gib die verbesserte Fassung zurück. In „hinweise_lehrkraft“: was du geändert hast und warum, dazu Abwandlungsideen (andere Zahlen, zusätzliche Teilaufgabe, leichtere Fassung). Ändere nichts ohne Grund.`, MK_SCHEMA,
+      [{ type: 'text', text: angaben + '\n\nHochgeladene Fassung „' + f.name + '“:\n' + text + (last ? '\n\nLetzte Beschreibung von dir (JSON):\n' + last : '') }]);
+    await save2(spec, 'Vorschlag');
+    return;
+  }
+  // Abschließen: endgültige Fassung (und neuester Erwartungshorizont) → Erwartungshorizont der Leistung
+  const eh = files.filter(x => /^Erwartungshorizont/i.test(x.name) && /\.docx$/i.test(x.name))[0];
+  const ehText = eh && eh.name !== f.name ? await mkDocxText(await loadF(eh)) : '';
+  const o = await mkKIJson(`Du bekommst die endgültige Fassung einer Überprüfung und den Erwartungshorizont dazu als Text. Lies daraus jede Aufgabe (Teilaufgaben mit eigenen Punkten einzeln) mit Bezeichnung, Höchstpunkten der schwersten Stufe („punkte“), Höchstpunkten der leichteren Stufen von leicht aufwärts („lmax“, leer wenn nicht differenziert) und der erwarteten Lösung mit Punkten je Schritt („erwartung“, bei Stufen je Stufe). „text“: Aufgabenstellung und allgemeine Hinweise in wenigen Sätzen. Übernimm die Punkte genau so, wie sie dort stehen. Deutsch.`,
+    MK_FINAL_SCHEMA, [{ type: 'text', text: angaben + '\n\nEndgültige Fassung „' + f.name + '“:\n' + text + (ehText ? '\n\nErwartungshorizont „' + eh.name + '“:\n' + ehText : '') }]);
+  const tasks = (o.aufgaben || []).map(a => Object.assign({ id: uid(), name: String(a.name || 'Aufgabe').trim(), max: Math.max(0, Math.round((+a.punkte || 0) * 4) / 4), exp: String(a.erwartung || '') },
+    job.stufen && (a.lmax || []).length ? { lmax: a.lmax.map(v => Math.max(0, Math.round((+v || 0) * 4) / 4)) } : {}));
+  if (!tasks.length) throw new Error('Die KI hat in der Fassung keine Aufgaben gefunden.');
+  const hasPts = cls.students.some(s => getCell(tab, s.id, col.id + ':p'));
+  if (hasPts && !await confirmDlg('Erwartungshorizont ersetzen', 'Es gibt schon vergebene Punkte. Die Aufgaben werden ersetzt, die Punkte passen dann evtl. nicht mehr. Weiter?', 'Ersetzen')) throw new Error('Abgebrochen – nichts geändert.');
+  col.exam = Object.assign({ sol: [], key: EXAM_KEY.slice(), tend: false }, col.exam || {}, { text: String(o.text || ''), tasks });
+  if (job.stufen && job.stufen.length > 1) col.exam.diff = { levels: job.stufen.map(l => ({ name: String(l.name || 'Stufe'), best: String(l.best || '1') })) };
+  col.scan = true; col.m = nowIso(); save(); render();
+  await mkPut(col, 'Hinweise ' + stamp + '.txt', 'Abgeschlossen: „' + f.name + '“ ist jetzt der Erwartungshorizont dieser Leistung (' + tasks.length + ' Aufgaben, ' + mkPkt(tasks.reduce((s, t) => s + t.max, 0)) + ' Punkte).', 'text/plain; charset=utf-8');
+}
 async function mkDialog(tab, col) {
   const cls = S.classes.find(c => c.tabs.includes(tab));
   const mk = col.mk = Object.assign({ mat: [], titel: col.name, thema: '', dauer: '', punkte: '', wunsch: '', stufen: null }, col.mk || {});
@@ -4627,7 +4810,7 @@ async function mkDialog(tab, col) {
     if (!auth || !navigator.onLine) { fileMsg.textContent = 'Zum Anzeigen der Dateien bitte mit Internet bei OneDrive anmelden.'; return; }
     fileMsg.textContent = 'Suche Dateien …';
     try { files = await mkFiles(col); } catch (e) { fileMsg.textContent = e.message; return; }
-    fileMsg.textContent = files.length ? '' : (mk.sent ? 'Auftrag übergeben ' + fmtTs(mk.sent) + ' – Claude erstellt die Dateien am Laptop. Später hier neu laden.' : 'Noch keine Dateien.');
+    fileMsg.textContent = files.length ? '' : (mk.sent ? (IS_KOLLEGEN ? 'Noch keine Dateien.' : 'Auftrag übergeben ' + fmtTs(mk.sent) + ' – Claude erstellt die Dateien am Laptop. Später hier neu laden.') : 'Noch keine Dateien.');
     const notes = files.filter(f => /\.txt$/i.test(f.name));
     const noteBox = h('div', {});
     if (notes.length) loadFile(notes[0]).then(b => b.text()).then(t => noteBox.replaceChildren(h('details', { open: true }, h('summary', {}, 'Hinweise von Claude (' + fmtTs(notes[0].lastModifiedDateTime) + ')'), h('div', { class: 'mknote' }, t)))).catch(() => {});
@@ -4645,7 +4828,7 @@ async function mkDialog(tab, col) {
   const order = async (art, extra) => {
     if (!auth || !navigator.onLine) throw new Error('Dafür bitte mit Internet bei OneDrive anmelden.');
     const names = new Set(mk.mat.map(s => s.name));
-    for (let i = 0; i < 5; i++) {   // Material zuerst in die OneDrive bringen
+    for (let i = 0; i < 5 && !IS_KOLLEGEN; i++) {   // Material zuerst in die OneDrive bringen (Kollegen-Seite: liest die KI direkt vom Gerät)
       const wait = (await scanStore('readonly', s => s.getAllKeys())).filter(n => names.has(n));
       if (!wait.length) break;
       if (i === 4) throw new Error(wait.length + ' Seiten sind noch nicht in der OneDrive. Bitte kurz warten und noch einmal.');
@@ -4657,16 +4840,18 @@ async function mkDialog(tab, col) {
       wunsch: mk.wunsch, dauer: mk.dauer, punkte: mk.punkte, stufen: mk.stufen || undefined,
       material: mk.mat.map(s => ({ datei: s.name, drehung: s.r || 0 })),
       klausur: /arbeit|klausur/i.test(((tab.categories || []).find(c => c.id === col.catId) || {}).name || '') }, extra || {});
+    // Kollegen-Seite: kein Laptop – die KI erledigt den Auftrag sofort im Browser.
+    if (IS_KOLLEGEN) { await mkKI(cls, tab, col, mk, job, files); mk.sent = nowIso(); mk.art = art; touch(); return; }
     const r = await fetch(MK_ORDERS + encodeURIComponent(col.id) + '.json:/content', { method: 'PUT',
       headers: { Authorization: 'Bearer ' + await getToken(), 'Content-Type': 'application/json' }, body: JSON.stringify(job, null, 1) });
     if (!r.ok) throw await httpError(r);
     mk.sent = nowIso(); mk.art = art; touch();
   };
-  const run = async (btn, fn, done) => { btn.disabled = true; msg.textContent = 'Wird übergeben …'; try { await fn(); msg.textContent = done; drawFiles(); } catch (e) { msg.textContent = e.message; } btn.disabled = false; };
+  const run = async (btn, fn, done) => { btn.disabled = true; msg.textContent = IS_KOLLEGEN ? 'Die KI arbeitet … (1–3 Minuten, Fenster bitte offen lassen)' : 'Wird übergeben …'; try { await fn(); msg.textContent = done; drawFiles(); } catch (e) { msg.textContent = e.message; } btn.disabled = false; };
   const bMake = h('button', { type: 'button', class: 'primary' }, 'Entwurf erstellen lassen');
   bMake.addEventListener('click', () => {
     if (!mk.mat.length && !mk.wunsch.trim()) { msg.textContent = 'Bitte Material scannen oder Wünsche eintragen.'; return; }
-    run(bMake, () => order('erstellen'), 'Übergeben. Claude erstellt Überprüfung und Erwartungshorizont am Laptop (meist innerhalb einer halben Stunde).');
+    run(bMake, () => order('erstellen'), IS_KOLLEGEN ? 'Fertig: Überprüfung, Erwartungshorizont und Hinweise liegen unten bei den Fassungen.' : 'Übergeben. Claude erstellt Überprüfung und Erwartungshorizont am Laptop (meist innerhalb einer halben Stunde).');
   });
   const bUp = h('button', { type: 'button' }, 'Überarbeitete Fassung hochladen');
   bUp.addEventListener('click', () => {
@@ -4680,7 +4865,7 @@ async function mkDialog(tab, col) {
           headers: { Authorization: 'Bearer ' + await getToken(), 'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }, body: f });
         if (!r.ok) throw await httpError(r);
         await order('sichten', { datei: name });
-      }, 'Hochgeladen. Claude sichtet die Fassung und schreibt Vorschläge dazu.');
+      }, IS_KOLLEGEN ? 'Gesichtet: Ein Vorschlag mit Hinweisen liegt unten bei den Fassungen.' : 'Hochgeladen. Claude sichtet die Fassung und schreibt Vorschläge dazu.');
     });
     fileBox.after(inp); inp.click();
   });
@@ -4689,10 +4874,10 @@ async function mkDialog(tab, col) {
     const docs = files.filter(isDocx);
     if (!docs.length) { msg.textContent = 'Es gibt noch keine Word-Datei zum Abschließen.'; return; }
     const sel = h('select', {}, docs.map((f, i) => h('option', { value: i }, f.name)));
-    const ok = await dlg('Abschließen', h('div', {}, h('p', {}, 'Welche Fassung ist die endgültige? Claude macht daraus den Erwartungshorizont dieser Leistung (Aufgaben, Punkte, Stufen, Musterlösung). Er kommt über „Korrekturen holen“ ins Notenbuch.'), field('Endgültige Fassung', sel)),
+    const ok = await dlg('Abschließen', h('div', {}, h('p', {}, IS_KOLLEGEN ? 'Welche Fassung ist die endgültige? Die KI macht daraus den Erwartungshorizont dieser Leistung (Aufgaben, Punkte, Stufen).' : 'Welche Fassung ist die endgültige? Claude macht daraus den Erwartungshorizont dieser Leistung (Aufgaben, Punkte, Stufen, Musterlösung). Er kommt über „Korrekturen holen“ ins Notenbuch.'), field('Endgültige Fassung', sel)),
       [{ label: 'Abbrechen', value: null }, { label: 'Abschließen', primary: true, value: 'ok' }]);
     if (ok !== 'ok') return;
-    run(bDone, () => order('abschliessen', { datei: docs[+sel.value].name }), 'Übergeben. Danach im Fach „Korrekturen holen“ – dort steht der Erwartungshorizont zum Holen bereit.');
+    run(bDone, () => order('abschliessen', { datei: docs[+sel.value].name }), IS_KOLLEGEN ? 'Abgeschlossen: Der Erwartungshorizont steht jetzt in der Leistung (Aufgaben und Punkte).' : 'Übergeben. Danach im Fach „Korrekturen holen“ – dort steht der Erwartungshorizont zum Holen bereit.');
   });
   drawFiles();
   await dlg('Überprüfung erstellen – ' + col.name, h('div', { class: 'mkdlg' },
@@ -4703,7 +4888,7 @@ async function mkDialog(tab, col) {
     h('h3', { class: 'sec low' }, 'Angaben'),
     field('Titel in der Kopfzeile', inTitel), field('Thema', inThema),
     h('div', { class: 'exrow' }, field('Dauer', inDauer), field('Gesamtpunkte (freiwillig)', inPunkte)),
-    h('p', { class: 'hint' }, 'Gesamtpunkte nur angeben, wenn eine bestimmte Punktzahl gewünscht ist. Sonst richtet Claude die Punkte nach der Dauer (etwa 1–1,5 Punkte je Minute).'),
+    h('p', { class: 'hint' }, 'Gesamtpunkte nur angeben, wenn eine bestimmte Punktzahl gewünscht ist. Sonst richtet die KI die Punkte nach der Dauer (etwa 1–1,5 Punkte je Minute).'),
     diffBox, field('Wünsche', inWunsch),
     h('div', { class: 'exrow' }, bMake), msg,
     h('h3', { class: 'sec low' }, 'Fassungen'), fileMsg, fileBox,
