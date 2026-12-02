@@ -551,7 +551,7 @@ const IS_KOLLEGEN = location.pathname.toLowerCase().includes('/notenbuch-kollege
 const HAS_FEEDBACK = IS_TEST || IS_KOLLEGEN;
 const ENV = IS_TEST ? '.test' : IS_KOLLEGEN ? '.kollegen' : '';
 const SFX = IS_TEST ? '-Test' : IS_KOLLEGEN ? '-Kollegen' : '';   // Endung der Ordner im OneDrive
-const KI_PROXY = 'https://notenbuch-ki.REPLACE.workers.dev/';      // Server für die KI (nur Kollegen-Seite)
+const KI_PROXY = 'https://notenbuch-ki.djoma1609.workers.dev/';      // Server für die KI (nur Kollegen-Seite)
 const KEY = 'lehrerkalender' + ENV + '.v1';
 const XLSX_URL = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js';
 
