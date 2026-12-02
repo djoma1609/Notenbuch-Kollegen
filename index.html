@@ -2883,8 +2883,9 @@ function warpQuad(src, q) {
   ox.putImageData(od, 0, 0);
   return out;
 }
-/* Vollbild-Scanner. sid = erster Schüler; mit „Nächster ›“ geht es durch die Klasse. */
-function docScanner(cls, tab, col, sid) {
+/* Vollbild-Scanner. sid = erster Schüler; mit „Nächster ›“ geht es durch die Klasse.
+   opt = { label, onPage(buf) }: Scanner ohne Schüler, z. B. für Material oder Musterlösung (jede Seite geht an onPage). */
+function docScanner(cls, tab, col, sid, opt) {
   return new Promise(async resolve => {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { alert('Hier ist kein Kamerazugriff möglich. Bitte „Datei auswählen“ nutzen.'); resolve(); return; }
     let stream;
@@ -2904,6 +2905,7 @@ function docScanner(cls, tab, col, sid) {
     const take = h('button', { type: 'button', class: 'primary', hidden: true }, 'Seite übernehmen');
     let cap = null, quad = null, mode = 'live', timer = null, busy = false;
     const fill = () => {
+      if (opt) { stSel.hidden = true; next.hidden = true; return; }
       const { c, t } = L();
       stSel.replaceChildren(...shownStudents(c).map(s => { const n = scanPages(t, s.id, col.id).length; return h('option', { value: s.id }, s.name + (n ? ' · ' + n + (n === 1 ? ' Seite' : ' Seiten') : '')); }));
       if (!sid && stSel.options.length) sid = stSel.options[0].value;   // ohne Vorauswahl: erster Schüler, damit immer ein Name sichtbar ist
@@ -2946,7 +2948,7 @@ function docScanner(cls, tab, col, sid) {
       mode = m;
       const adj = m === 'adjust';
       video.hidden = adj; still.hidden = !adj; hd.forEach(x => { x.hidden = !adj; });
-      shot.hidden = next.hidden = adj; retake.hidden = take.hidden = !adj; stSel.disabled = adj;
+      shot.hidden = adj; next.hidden = adj || !!opt; retake.hidden = take.hidden = !adj; stSel.disabled = adj;
       if (!adj) paint(null, 1, 1);
     };
     shot.addEventListener('click', () => {
@@ -2965,6 +2967,7 @@ function docScanner(cls, tab, col, sid) {
       if (busy) return; busy = true; take.disabled = true; info.textContent = 'Wird gespeichert …';
       try {
         const page = warpQuad(cap, quad); scanClean(page);
+        if (opt) { await opt.onPage(await scanJpeg(page)); opt.n = (opt.n || 0) + 1; setMode('live'); info.textContent = 'Seite ' + opt.n + ' gespeichert. Nächste Seite oder Haken oben rechts.'; busy = false; take.disabled = false; return; }
         const st = L().c.students.find(s => s.id === sid);
         await scanPut(L().t, sid, col.id, await scanJpeg(page));
         scanSync();
@@ -2991,7 +2994,7 @@ function docScanner(cls, tab, col, sid) {
     d.addEventListener('cancel', e => { e.preventDefault(); finish(); });
     document.body.append(d); d.showModal();
     fill();
-    info.textContent = col.name + ' – Blatt auf dunklen Untergrund legen und auslösen.';
+    info.textContent = (opt ? opt.label : col.name) + ' – Blatt auf dunklen Untergrund legen und auslösen.';
     try { await video.play(); } catch (e) {}
     timer = setInterval(live, 350);
   });
@@ -3520,7 +3523,9 @@ async function editExam(tab, col, draft) {
   const r = await dlg('Erwartungshorizont – ' + col.name, h('div', {},
     h('h3', { class: 'sec' }, 'Musterlösung mit Erwartungen'),
     h('p', { class: 'hint' }, 'Ihre Lösung bzw. Ihren Erwartungshorizont scannen, fotografieren oder als PDF ablegen. Die KI liest diese Seiten bei jeder Prüfung mit.'),
-    h('div', { class: 'scantools' }, h('button', { type: 'button', class: 'primary', onclick: () => pick(true) }, 'Scannen'),
+    h('div', { class: 'scantools' }, h('button', { type: 'button', class: 'primary', onclick: async () => {
+      await docScanner(null, null, null, null, { label: 'Musterlösung', onPage: async buf => { const name = 'scan-' + uid() + '.jpg'; await scanStore('readwrite', s => s.put(buf, name)); ex.sol.push({ name, t: nowIso() }); ex._added.push(name); } });
+      drawSol(); } }, 'Scannen'),
       iconBtn('image', 'Datei oder PDF auswählen', () => pick(false)), readBtn, solMsg),
     solBox,
     field('Die ganze Arbeit: Aufgabenstellung und Hinweise (wird der KI mitgegeben)', textTa),
@@ -4883,7 +4888,9 @@ async function mkDialog(tab, col) {
   await dlg('Überprüfung erstellen – ' + col.name, h('div', { class: 'mkdlg' },
     h('h3', { class: 'sec' }, 'Material'),
     h('p', { class: 'hint' }, 'Die bearbeiteten Arbeitsblätter oder Buchseiten scannen, fotografieren oder als PDF ablegen.'),
-    h('div', { class: 'scantools' }, h('button', { type: 'button', class: 'primary', onclick: () => pick(true) }, 'Scannen'), iconBtn('image', 'Datei oder PDF auswählen', () => pick(false))),
+    h('div', { class: 'scantools' }, h('button', { type: 'button', class: 'primary', onclick: async () => {
+      await docScanner(null, null, null, null, { label: 'Material', onPage: async buf => { const name = 'scan-' + uid() + '.jpg'; await scanStore('readwrite', s => s.put(buf, name)); mk.mat.push({ name, t: nowIso() }); } });
+      touch(); scanSync(); drawMat(); } }, 'Scannen'), iconBtn('image', 'Datei oder PDF auswählen', () => pick(false))),
     matBox,
     h('h3', { class: 'sec low' }, 'Angaben'),
     field('Titel in der Kopfzeile', inTitel), field('Thema', inThema),
