@@ -4701,52 +4701,162 @@ async function mkZip() {
   if (!window.JSZip) { try { await loadScript(JSZIP_URL); } catch (e) { throw new Error('Word-Dateien gehen nur mit Internet.'); } }
   return window.JSZip;
 }
+/* ZEICHNEN-ANFANG – dieser Block liegt wortgleich als zeichnen.js bei den Werkzeugen am Laptop (klausuren-korrigieren),
+   damit Zeichnungen überall gleich aussehen. Bei Änderungen dort ersetzen.
+   b = { art: "koordinaten" | "saeulen" | "kreis", titel, cm (je Gitterschritt), zahlen (Werte anschreiben) }
+   koordinaten: x:[a,b], y:[a,b], schritt:[sx,sy], achsen:[x-Name,y-Name], punkte, linien, vielecke, kurven:[{ name, formel, von, bis }]
+   saeulen/kreis: werte:[{ n, w }], achsen (nur Säulen) */
 const mkPkt = p => p == null || p === '' ? '' : String(Math.round(+p * 100) / 100).replace('.', ',');
-const mkSum = spec => (spec.aufgaben || []).reduce((s, a) => s + (+((a.stufen && a.stufen.length > 1) ? a.stufen[a.stufen.length - 1].punkte : a.punkte) || 0), 0);
-/* Koordinatensystem als PNG zeichnen (wie koordinaten.ps1 am Laptop): Gitter, Achsen mit Pfeil und Zahlen,
-   Punkte mit Namen, Strecken bzw. verlängerte Geraden, Vielecke. b = { x:[a,b], y:[a,b], punkte, linien, vielecke, cm }. */
-async function mkPlot(b) {
-  const x0 = +b.x[0], x1 = +b.x[1], y0 = +b.y[0], y1 = +b.y[1], u = 40, m = 50, W = (x1 - x0) * u + 2 * m + 70, H = (y1 - y0) * u + 2 * m;
-  const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
-  const g = cv.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, W, H);
-  const px = x => m + (x - x0) * u, py = y => H - m - (y - y0) * u;
+/* Formel in x lesen, z. B. „0,5x² - 2x + 1“, „sqrt(x)“, „2^x“. Eigener Leser statt eval: Formeln kommen von der KI und dürfen nie Programmcode sein. */
+function mkFormel(text) {
+  const src = String(text).toLowerCase().replace(/^\s*(y|[a-z]\s*\(\s*x\s*\))\s*=/, '').replace(/,/g, '.').replace(/[·×]/g, '*').replace(/:/g, '/')
+    .replace(/[−–]/g, '-').replace(/²/g, '^2').replace(/³/g, '^3').replace(/√/g, 'sqrt').replace(/π/g, 'pi').replace(/\s+/g, '');
+  const tok = src.match(/\d+\.?\d*|\.\d+|sqrt|sin|cos|tan|exp|abs|log|ln|pi|x|e|[-+*/^()]/g) || [], bad = () => { throw new Error('Formel nicht lesbar: ' + text); };
+  if (!tok.length || tok.join('') !== src) bad();
+  const F = new Map([['sqrt', Math.sqrt], ['sin', Math.sin], ['cos', Math.cos], ['tan', Math.tan], ['exp', Math.exp], ['abs', Math.abs], ['log', Math.log10], ['ln', Math.log]]);
+  let i = 0;
+  const atom = () => {
+    const t = tok[i++]; if (t === undefined) bad();
+    if (/^[\d.]/.test(t)) { const n = +t; return () => n; }
+    if (t === 'x') return x => x;
+    if (t === 'pi') return () => Math.PI;
+    if (t === 'e') return () => Math.E;
+    if (t === '(') { const r = sum(); if (tok[i++] !== ')') bad(); return r; }
+    if (F.has(t) && tok[i] === '(') { const f = F.get(t), a = atom(); return x => f(a(x)); }
+    return bad();
+  };
+  const pow = () => { const b = atom(); if (tok[i] !== '^') return b; i++; const e = neg(); return x => Math.pow(b(x), e(x)); };
+  const neg = () => { if (tok[i] === '-') { i++; const a = neg(); return x => -a(x); } if (tok[i] === '+') { i++; return neg(); } return pow(); };
+  const prod = () => { let l = neg(); for (;;) { const t = tok[i], a = l;
+    if (t === '*' || t === '/') { i++; const b = neg(); l = t === '*' ? x => a(x) * b(x) : x => a(x) / b(x); }
+    else if (t !== undefined && !/^[-+^)]$/.test(t)) { const b = pow(); l = x => a(x) * b(x); }   // 2x, 3(x+1)
+    else return l; } };
+  const sum = () => { let l = prod(); while (tok[i] === '+' || tok[i] === '-') { const t = tok[i++], a = l, b = prod(); l = t === '+' ? x => a(x) + b(x) : x => a(x) - b(x); } return l; };
+  const f = sum(); if (i !== tok.length) bad();
+  return f;
+}
+const mkStep = v => { const p = Math.pow(10, Math.floor(Math.log10(v))), q = v / p; return (q <= 1 ? 1 : q <= 2 ? 2 : q <= 5 ? 5 : 10) * p; };
+function mkCanvas(W, H) {
+  const cv = document.createElement('canvas'); cv.width = Math.ceil(W); cv.height = Math.ceil(H);
+  const g = cv.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height);
+  return { cv, g };
+}
+const MK_F = (px, b) => (b ? 'bold ' : '') + px + 'px Calibri, Arial, sans-serif', MK_BLAU = '#0046a0';
+function mkKoord(b) {
+  const x0 = +b.x[0], x1 = +b.x[1], y0 = +b.y[0], y1 = +b.y[1];
+  if (!(x1 > x0 && y1 > y0)) throw new Error('Achsenbereich fehlt');
+  const st = (i, r) => { const s = +((b.schritt || [])[i]) || 1; return s > 0 && r / s <= 30 ? s : mkStep(r / 20); };   // höchstens 30 Gitterschritte
+  const sx = st(0, x1 - x0), sy = st(1, y1 - y0), u = 40, m = 50, A = b.achsen || [], nx = A[0] || 'x', ny = A[1] || 'y', top = (b.titel ? 34 : 0);
+  const { cv, g } = mkCanvas((x1 - x0) / sx * u + 2 * m + 70, (y1 - y0) / sy * u + 2 * m + top + (nx.length > 2 ? 18 : 0));
+  const W = cv.width, B = top + m + (y1 - y0) / sy * u, R = m + (x1 - x0) / sx * u, px = x => m + (x - x0) / sx * u, py = y => B - (y - y0) / sy * u;
+  const ticks = (a, z, s) => { const o = []; for (let k = Math.ceil(a / s - 1e-9); k * s <= z + 1e-9; k++) o.push(Math.round(k * s * 1e6) / 1e6); return o; };
+  const tx = ticks(x0, x1, sx), ty = ticks(y0, y1, sy);
+  const line = (a, c, d, e) => { g.beginPath(); g.moveTo(a, c); g.lineTo(d, e); g.stroke(); };
+  if (b.titel) { g.fillStyle = '#000'; g.font = MK_F(21, true); g.fillText(b.titel, m, 24); }
   g.strokeStyle = '#cdcdcd'; g.lineWidth = 1;
-  for (let i = x0; i <= x1; i++) { g.beginPath(); g.moveTo(px(i), py(y0)); g.lineTo(px(i), py(y1)); g.stroke(); }
-  for (let j = y0; j <= y1; j++) { g.beginPath(); g.moveTo(px(x0), py(j)); g.lineTo(px(x1), py(j)); g.stroke(); }
+  tx.forEach(x => line(px(x), py(y0), px(x), py(y1))); ty.forEach(y => line(px(x0), py(y), px(x1), py(y)));
   const ax = Math.max(x0, Math.min(0, x1)), ay = Math.max(y0, Math.min(0, y1));
-  const arrow = (xa, ya, xb, yb) => { g.beginPath(); g.moveTo(xa, ya); g.lineTo(xb, yb); g.stroke(); const an = Math.atan2(yb - ya, xb - xa);
+  const arrow = (xa, ya, xb, yb) => { line(xa, ya, xb, yb); const an = Math.atan2(yb - ya, xb - xa);
     g.beginPath(); g.moveTo(xb, yb); g.lineTo(xb - 12 * Math.cos(an - .4), yb - 12 * Math.sin(an - .4)); g.lineTo(xb - 12 * Math.cos(an + .4), yb - 12 * Math.sin(an + .4)); g.closePath(); g.fill(); };
   g.strokeStyle = g.fillStyle = '#000'; g.lineWidth = 2.5;
-  arrow(px(x0), py(ay), px(x1) + 25, py(ay)); arrow(px(ax), py(y0), px(ax), py(y1) - 25);
-  g.font = 'bold 22px Calibri, Arial, sans-serif'; g.fillText('x', px(x1) + 18, py(ay) + 24); g.fillText('y', px(ax) + 8, py(y1) - 14);
-  g.font = '17px Calibri, Arial, sans-serif'; g.textBaseline = 'top';
-  for (let i = x0; i <= x1; i++) if (i !== ax) g.fillText(String(i), px(i) - 5 * String(i).length, py(ay) + 5);
-  g.textBaseline = 'middle';
-  for (let j = y0; j <= y1; j++) if (j !== ay) g.fillText(String(j), px(ax) - 10 - 9 * String(j).length, py(j));
-  g.textBaseline = 'top'; g.fillText('0', px(ax) - 16, py(ay) + 5);
-  const col = b.farbe === 'rot' ? '#c81e1e' : '#0046a0', P = {};
-  (b.punkte || []).forEach(p => { P[p.n] = p; });
-  g.strokeStyle = g.fillStyle = col; g.lineWidth = 2.5;
-  (b.vielecke || []).forEach(v => { const q = v.map(n => P[n]).filter(Boolean); if (q.length < 2) return; g.setLineDash([]); g.beginPath(); q.forEach((p, i) => g[i ? 'lineTo' : 'moveTo'](px(+p.x), py(+p.y))); g.closePath(); g.stroke(); });
+  arrow(px(x0), py(ay), R + 25, py(ay)); arrow(px(ax), py(y0), px(ax), py(y1) - 25);
+  g.font = MK_F(22, true);
+  if (nx.length > 2) { g.textAlign = 'right'; g.fillText(nx, W - 6, py(ay) + 44); g.textAlign = 'left'; } else g.fillText(nx, R + 18, py(ay) + 24);
+  g.fillText(ny, px(ax) + 10, py(y1) - 14);
+  const o = ax === 0 && ay === 0; g.font = MK_F(17);
+  g.textAlign = 'center'; g.textBaseline = 'top'; tx.forEach(x => { if (!(o && x === 0)) g.fillText(mkPkt(x), px(x), py(ay) + 5); });
+  g.textAlign = 'right'; g.textBaseline = 'middle'; ty.forEach(y => { if (!(o && y === 0)) g.fillText(mkPkt(y), px(ax) - 6, py(y)); });
+  if (o) { g.textBaseline = 'top'; g.fillText('0', px(0) - 6, py(0) + 5); }
+  g.textAlign = 'left';
+  const P = new Map((b.punkte || []).map(p => [p.n, p]));
+  g.strokeStyle = g.fillStyle = b.farbe === 'rot' ? '#c81e1e' : MK_BLAU; g.lineWidth = 2.5;
+  // Kurven: nur im Gitter zeichnen, an Lücken und Polstellen absetzen
+  (b.kurven || []).forEach((c, ci) => {
+    const f = mkFormel(c.formel), a = Math.max(x0, Number.isFinite(+c.von) ? +c.von : x0), z = Math.min(x1, Number.isFinite(+c.bis) ? +c.bis : x1);
+    const n = Math.max(2, Math.round((px(z) - px(a)) * 2)), hgt = y1 - y0; let on = false, prev = 0, lab = null;
+    g.save(); g.beginPath(); g.rect(m, py(y1), R - m, B - py(y1)); g.clip(); g.setLineDash([[], [12, 6], [3, 6]][ci % 3]); g.beginPath();
+    for (let k = 0; k <= n; k++) {
+      const x = a + (z - a) * k / n, y = f(x);
+      if (!Number.isFinite(y) || (on && Math.abs(y - prev) > hgt)) { on = false; prev = y; continue; }
+      const yc = Math.max(y0 - hgt, Math.min(y1 + hgt, y)); g[on ? 'lineTo' : 'moveTo'](px(x), py(yc)); on = true; prev = y;
+      if (y > y0 && y < y1 && px(x) < R - 24) lab = [px(x), py(y)];
+    }
+    g.stroke(); g.restore();
+    if (c.name && lab) { g.font = MK_F(22, true); g.textBaseline = 'middle'; g.fillText(c.name, lab[0] + 8, Math.max(py(y1) + 12, Math.min(B - 14, lab[1] - 18))); }
+  });
+  (b.vielecke || []).forEach(v => { const q = v.map(n => P.get(n)).filter(Boolean); if (q.length < 2) return; g.beginPath(); q.forEach((p, i) => g[i ? 'lineTo' : 'moveTo'](px(+p.x), py(+p.y))); g.closePath(); g.stroke(); });
   (b.linien || []).forEach(l => {
-    const a = P[l.von], c = P[l.bis]; if (!a || !c) return;
-    let s = [+a.x, +a.y], e = [+c.x, +c.y];
-    if (l.verlaengern) { const dx = e[0] - s[0], dy = e[1] - s[1], ts = [];
+    const a = P.get(l.von), c = P.get(l.bis); if (!a || !c) return;
+    let s = [+a.x, +a.y], e = [+c.x, +c.y]; const dx = e[0] - s[0], dy = e[1] - s[1];
+    if (l.verlaengern && (dx || dy)) { const ts = [];
       if (dx) ts.push((x0 - s[0]) / dx, (x1 - s[0]) / dx); if (dy) ts.push((y0 - s[1]) / dy, (y1 - s[1]) / dy);
       const ok = ts.filter(t => { const qx = s[0] + t * dx, qy = s[1] + t * dy; return qx >= x0 - 1e-9 && qx <= x1 + 1e-9 && qy >= y0 - 1e-9 && qy <= y1 + 1e-9; });
-      const tn = Math.min(...ok), tx = Math.max(...ok); e = [s[0] + tx * dx, s[1] + tx * dy]; s = [s[0] + tn * dx, s[1] + tn * dy]; }
-    g.setLineDash(l.art === 'gestrichelt' ? [10, 7] : []); g.beginPath(); g.moveTo(px(s[0]), py(s[1])); g.lineTo(px(e[0]), py(e[1])); g.stroke();
+      if (ok.length) { const tn = Math.min(...ok), tm = Math.max(...ok); e = [s[0] + tm * dx, s[1] + tm * dy]; s = [s[0] + tn * dx, s[1] + tn * dy]; } }
+    g.setLineDash(l.art === 'gestrichelt' ? [10, 7] : []); line(px(s[0]), py(s[1]), px(e[0]), py(e[1]));
   });
-  g.setLineDash([]); g.font = 'bold 22px Calibri, Arial, sans-serif'; g.textBaseline = 'alphabetic';
+  g.setLineDash([]); g.font = MK_F(22, true); g.textBaseline = 'alphabetic';
   (b.punkte || []).forEach(p => {
-    const cx = px(+p.x), cy = py(+p.y);
-    g.beginPath(); g.moveTo(cx - 6, cy - 6); g.lineTo(cx + 6, cy + 6); g.moveTo(cx - 6, cy + 6); g.lineTo(cx + 6, cy - 6); g.stroke();
-    const lab = p.n + '(' + mkPkt(p.x) + '|' + mkPkt(p.y) + ')', tw = g.measureText(lab).width;
-    const pos = p.pos || (cx + 8 + tw > W - 4 ? 'lo' : 'ro');
-    g.fillText(lab, pos[0] === 'l' ? cx - 8 - tw : cx + 8, pos[1] === 'u' ? cy + 24 : cy - 8);
+    const cx = px(+p.x), cy = py(+p.y); line(cx - 6, cy - 6, cx + 6, cy + 6); line(cx - 6, cy + 6, cx + 6, cy - 6);
+    const t = b.zahlen === false ? p.n : p.n + '(' + mkPkt(p.x) + '|' + mkPkt(p.y) + ')', w = g.measureText(t).width, pos0 = p.pos || (cx + 8 + w > W - 4 ? 'lo' : 'ro'),
+      pos = +p.y === ay ? pos0[0] + 'o' : pos0;   // auf der x-Achse immer darüber, sonst verdeckt der Name die Zahlen
+    g.fillText(t, pos[0] === 'l' ? cx - 8 - w : cx + 8, pos[1] === 'u' ? cy + 24 : cy - 8);
   });
-  const blob = await new Promise(r => cv.toBlob(r, 'image/png'));
-  return { blob, w: W, h: H, cm: +b.cm > 0 ? +b.cm : 0.5 };
+  return cv;
+}
+function mkSaeulen(b) {
+  const v = b.werte || []; if (!v.length) throw new Error('Werte fehlen');
+  const lo = Math.min(0, ...v.map(d => +d.w)), hi = Math.max(0, ...v.map(d => +d.w)), s = mkStep((hi - lo || 1) / 6), a = Math.floor(lo / s) * s, z = (Math.ceil(hi / s + 0.05)) * s;
+  const t = mkCanvas(1, 1).g; t.font = MK_F(18);
+  // lange Namen auf mehrere Zeilen umbrechen
+  const wrap = n => { const o = []; String(n).split(/\s+/).forEach(w => { const k = o.length - 1; if (k >= 0 && t.measureText(o[k] + ' ' + w).width < 100) o[k] += ' ' + w; else o.push(w); }); return o; };
+  const names = v.map(d => wrap(d.n)), cw = Math.max(70, 16 + Math.max(...names.flat().map(n => t.measureText(n).width))), rows = Math.max(...names.map(n => n.length));
+  const A = b.achsen || [], top = (b.titel ? 34 : 0) + 34, H = 260, L = 24 + Math.max(...[a, z].map(n => t.measureText(mkPkt(n)).width));
+  const { cv, g } = mkCanvas(L + cw * v.length + 30, top + H + rows * 21 + 14 + (A[0] ? 24 : 0)), py = y => top + H - (y - a) / (z - a) * H, R = L + cw * v.length;
+  g.fillStyle = '#000'; if (b.titel) { g.font = MK_F(21, true); g.fillText(b.titel, 6, 24); }
+  g.font = MK_F(18, true); if (A[1]) g.fillText(A[1], 6, top - 14);
+  g.font = MK_F(17); g.textAlign = 'right'; g.textBaseline = 'middle'; g.strokeStyle = '#cdcdcd'; g.lineWidth = 1;
+  for (let k = 0; a + k * s <= z + s / 1e6; k++) { const y = a + k * s; g.beginPath(); g.moveTo(L, py(y)); g.lineTo(R, py(y)); g.stroke(); g.fillText(mkPkt(y), L - 6, py(y)); }
+  g.textAlign = 'center';
+  v.forEach((d, i) => { const x = L + cw * i + cw * .2, w = +d.w; g.fillStyle = MK_BLAU; g.fillRect(x, Math.min(py(0), py(w)), cw * .6, Math.abs(py(w) - py(0)));
+    g.fillStyle = '#000'; if (b.zahlen !== false) { g.font = MK_F(18, true); g.textBaseline = w < 0 ? 'top' : 'bottom'; g.fillText(mkPkt(w), x + cw * .3, py(w) + (w < 0 ? 3 : -3)); }
+    g.font = MK_F(18); g.textBaseline = 'top'; names[i].forEach((n, k) => g.fillText(n, L + cw * (i + .5), top + H + 8 + k * 21)); });
+  g.strokeStyle = '#000'; g.lineWidth = 2; g.beginPath(); g.moveTo(L, top); g.lineTo(L, top + H); g.moveTo(L, py(0)); g.lineTo(R, py(0)); g.stroke();
+  if (A[0]) { g.font = MK_F(18, true); g.textAlign = 'right'; g.fillText(A[0], R, top + H + 12 + rows * 21); }
+  return cv;
+}
+function mkKreis(b) {
+  const v = (b.werte || []).filter(d => +d.w > 0), sum = v.reduce((s, d) => s + +d.w, 0); if (!sum) throw new Error('Werte fehlen');
+  const t = mkCanvas(1, 1).g; t.font = MK_F(18);
+  const text = d => d.n + (b.zahlen === false ? '' : ': ' + mkPkt(Math.round(d.w / sum * 1000) / 10) + ' %' + (b.wo === 'aufgabe' ? '' : ' (' + Math.round(d.w / sum * 360) + '°)'));
+  const side = 24 + Math.max(...v.map(d => t.measureText(text(d)).width)), r = 125, top = b.titel ? 34 : 0, { cv, g } = mkCanvas(2 * (side + r), top + 2 * r + 60), cx = side + r, cy = top + r + 30;
+  g.fillStyle = '#000'; if (b.titel) { g.font = MK_F(21, true); g.fillText(b.titel, 6, 24); }
+  // Helligkeiten so gewählt, dass Nachbarn auch im Schwarz-Weiß-Druck zu unterscheiden sind
+  const TON = ['#0046a0', '#a9c6ea', '#5b87c5', '#dfe9f6', '#1f2f4a', '#8aa0bd'], L = []; let an = -Math.PI / 2;
+  v.forEach((d, i) => { const e = an + d.w / sum * 2 * Math.PI, mid = (an + e) / 2; g.beginPath(); g.moveTo(cx, cy); g.arc(cx, cy, r, an, e); g.closePath();
+    g.fillStyle = TON[i % TON.length]; g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 3; g.stroke(); L.push({ d, mid, rechts: Math.cos(mid) >= 0, y: cy + Math.sin(mid) * (r + 14) }); an = e; });
+  g.beginPath(); g.arc(cx, cy, r, 0, 7); g.strokeStyle = '#000'; g.lineWidth = 1.5; g.stroke();
+  g.fillStyle = '#000'; g.font = MK_F(18); g.textBaseline = 'middle';
+  [true, false].forEach(s => { const q = L.filter(l => l.rechts === s).sort((p, n) => p.y - n.y);   // Beschriftungen einer Seite auseinanderziehen
+    for (let i = 1; i < q.length; i++) q[i].y = Math.max(q[i].y, q[i - 1].y + 22);
+    const zu = q.length ? Math.max(0, q[q.length - 1].y - (cv.height - 12)) : 0;
+    q.forEach(l => { const y = l.y - zu, dy = Math.max(0, Math.abs(y - cy) - 10), ex = cx + (s ? 1 : -1) * (dy < r + 6 ? Math.sqrt((r + 12) ** 2 - dy ** 2) : 12);   // Text immer neben dem Kreis
+      g.strokeStyle = '#777'; g.lineWidth = 1; g.beginPath(); g.moveTo(cx + Math.cos(l.mid) * r, cy + Math.sin(l.mid) * r); g.lineTo(ex, y); g.stroke();
+      g.textAlign = s ? 'left' : 'right'; g.fillText(text(l.d), ex + (s ? 4 : -4), y); }); });
+  return cv;
+}
+const mkCm = b => b.art === 'saeulen' || b.art === 'kreis' ? 0.85 : +b.cm > 0 ? +b.cm : 0.5;   // cm je 40 Bildpunkte; Diagramme in lesbarer Schriftgröße
+const mkZeichne = b => b.art === 'saeulen' ? mkSaeulen(b) : b.art === 'kreis' ? mkKreis(b) : mkKoord(b);
+/* ZEICHNEN-ENDE */
+const mkSum = spec => (spec.aufgaben || []).reduce((s, a) => s + (+((a.stufen && a.stufen.length > 1) ? a.stufen[a.stufen.length - 1].punkte : a.punkte) || 0), 0);
+async function mkPlot(b) {
+  const cv = mkZeichne(b), blob = await new Promise(r => cv.toBlob(r, 'image/png'));
+  return { blob, w: cv.width, h: cv.height, cm: mkCm(b) };
+}
+/* Die KI liefert alle Zeichnungen als eine Liste (hält die Antwortvorgabe klein); hier kommen sie zu ihrer Aufgabe bzw. Stufe. */
+function mkBilder(spec) {
+  (spec.bilder || []).forEach(b => { const a = (spec.aufgaben || [])[b.aufgabe - 1]; if (!a) return;
+    const ziel = (a.stufen || []).length > 1 && a.stufen[b.stufe] ? a.stufen[b.stufe] : a; (ziel.bild = [].concat(ziel.bild || [])).push(b); });
+  delete spec.bilder; return spec;
 }
 /* Word-Datei aus der Beschreibung bauen (Aufbau wie word-bauen.ps1: Kopfzeile 3×3, Aufgaben, Linien/Kästchen, Stufen nebeneinander).
    Wünsche der Lehrkraft (02.12.2026): Punkte nur im Erwartungshorizont; jede Aufgabe bleibt zusammen (kein Umbruch mitten
@@ -4756,14 +4866,18 @@ async function mkDocx(spec, erw) {
   const zeig = erw || !!spec.punkte_zeigen, imgs = [];
   // Bild als eingebettete Grafik; 1 Einheit = b.cm, höchstens maxCm breit
   const pic = async (b, maxCm) => {
-    if (!b || !b.aktiv || !Array.isArray(b.x) || !Array.isArray(b.y)) return '';
-    const p = await mkPlot(b), id = imgs.length + 1, wcm = Math.min(maxCm, p.w / 40 * p.cm), cx = Math.round(wcm * 360000), cy = Math.round(cx * p.h / p.w);
+    let p;
+    // Eine misslungene Zeichnung soll auffallen, aber nie die ganze Datei verhindern
+    try { p = await mkPlot(b); } catch (e) { return par('[Zeichnung fehlt: ' + e.message + ']', { c: 'C00000', after: 60 }); }
+    const id = imgs.length + 1, wcm = Math.min(maxCm, p.w / 40 * p.cm), cx = Math.round(wcm * 360000), cy = Math.round(cx * p.h / p.w);
     imgs.push({ id, blob: p.blob });
-    return '<w:p><w:pPr><w:spacing w:before="60" w:after="60"/></w:pPr><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="' + cx + '" cy="' + cy + '"/><wp:docPr id="' + id + '" name="Bild ' + id + '"/>' +
+    return '<w:p><w:pPr><w:keepNext/><w:spacing w:before="60" w:after="60"/></w:pPr><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="' + cx + '" cy="' + cy + '"/><wp:docPr id="' + id + '" name="Bild ' + id + '"/>' +
       '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">' +
       '<pic:nvPicPr><pic:cNvPr id="' + id + '" name="bild' + id + '.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rImg' + id + '"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>' +
       '<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="' + cx + '" cy="' + cy + '"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>';
   };
+  // wo = "aufgabe": gehört zur Aufgabe, steht auch auf dem Blatt der Schüler; sonst Lösung, nur im Erwartungshorizont
+  const pics = async (o, wo, maxCm) => { let r = ''; for (const b of [].concat(o.bild || [])) if (b && b.aktiv !== false && (b.wo === 'aufgabe') === (wo === 'aufgabe') && (wo === 'aufgabe' || erw)) r += await pic(b, maxCm); return r; };
   const X = t => String(t == null ? '' : t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const GRAU = 'A6A6A6', BLAU = '003366';
   const run = (t, o = {}) => '<w:r><w:rPr>' + (o.b ? '<w:b/>' : '') + (o.c ? '<w:color w:val="' + o.c + '"/>' : '') + '<w:sz w:val="' + (o.sz || 22) + '"/></w:rPr>' +
@@ -4796,20 +4910,24 @@ async function mkDocx(spec, erw) {
     body += par('Aufgabe ' + (i + 1) + ': ' + (a.titel || '') + (zeig ? '  (' + (diff ? sv.map(v => mkPkt(v.punkte)).join(' / ') : mkPkt(a.punkte)) + ' P.)' : ''), { b: true, sz: 24, before: 200, after: 60, keep: true });
     if (!diff) {
       if (a.text) body += par(a.text, { keep: true });
+      body += await pics(a, 'aufgabe', 16);
       (a.teile || []).forEach(t => { body += par(teil(t), { keep: true }); });
-      const bild = erw ? await pic(a.bild, 16) : '';
-      body += erw ? par('Erwartung: ' + (a.erwartung || ''), { c: BLAU, after: 120, keep: !!bild }) + bild : answer(a.antwort, 34, 4) + par('');
+      const bild = await pics(a, 'loesung', 16);
+      body += erw ? par('Erwartung: ' + (a.erwartung || ''), { c: BLAU, after: 120, keep: !!bild }) + bild + (bild ? par('') : '') : answer(a.antwort, 34, 4) + par('');
     } else {
+      if (a.text && !sv.some(v => v.text === a.text)) body += par(a.text, { keep: true });
+      body += await pics(a, 'aufgabe', 16);
       const w = Math.floor(5000 / sv.length), cells = [];
       for (let j = 0; j < sv.length; j++) {
         const v = sv[j], lv = L[j] || {};
         let c = par('„' + (lv.farbe || lv.name || '') + '“  ' + (erw ? '' : '☐  ') + (zeig ? '(' + mkPkt(v.punkte) + ' P.)' : ''), { b: true, after: 60, keep: true });
         if (v.text) c += par(v.text, { after: 60, keep: true });
+        c += await pics(v, 'aufgabe', 16 / sv.length - 0.6);
         (v.teile || []).forEach(t => { c += par(teil(t), { after: 60, keep: true }); });
-        c += erw ? par('Erwartung: ' + (v.erwartung || ''), { c: BLAU, after: 60, keep: true }) + ((await pic(v.bild, 16 / sv.length - 0.6)) || tiny) : answer(v.antwort, Math.floor(16 / sv.length * 2), 5) + tiny;
+        c += erw ? par('Erwartung: ' + (v.erwartung || ''), { c: BLAU, after: 60, keep: true }) + ((await pics(v, 'loesung', 16 / sv.length - 0.6)) || tiny) : answer(v.antwort, Math.floor(16 / sv.length * 2), 5) + tiny;
         cells.push('<w:tc><w:tcPr><w:tcW w:w="' + w + '" w:type="pct"/></w:tcPr>' + c + '</w:tc>');
       }
-      body += '<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders>' + border(4, '000000') + '</w:tblBorders><w:tblCellMar><w:left w:w="100" w:type="dxa"/><w:right w:w="100" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tr><w:trPr><w:cantSplit/></w:trPr>' + cells.join('') + '</w:tr></w:tbl>' + par('');
+      body += '<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders>' + border(4, '000000') + '</w:tblBorders><w:tblCellMar><w:left w:w="100" w:type="dxa"/><w:right w:w="100" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tr><w:trPr><w:cantSplit/></w:trPr>' + cells.join('') + '</w:tr></w:tbl>' + (await pics(a, 'loesung', 16)) + par('');
     }
   }
   body += erw ? par('Gesamt: ' + mkPkt(total) + ' Punkte', { b: true }) : par(spec.schluss || 'Viel Erfolg!', { b: true, jc: 'center', before: 240 });
@@ -4868,22 +4986,30 @@ const MK_SYSTEM = `Du erstellst für eine Lehrkraft eine schriftliche Überprüf
 - Rechtschreibung und Zeichensetzung fehlerfrei.
 - Die Schüler sehen keine Punkte (die Gewichtung kann sich bei der Korrektur noch ändern); Punkte stehen nur im Erwartungshorizont. Trotzdem jede Aufgabe mit Punkten beschreiben.
 - Koordinatensysteme, Geraden, Figuren, Schaubilder: Jedes Ergebnis vorher nachrechnen, nie annehmen – liegen Punkte auf einer Geraden (Steigung von A nach B mit der von B nach C vergleichen), Mittelpunkte, Spiegelpunkte, fehlende Eckpunkte, Schnittpunkte mit den Achsen. Bei „Liegen die Punkte auf einer Geraden?“ möglichst ein Ja- und ein Nein-Beispiel.
-- „bild“: Für jede Aufgabe bzw. Stufe mit Koordinatensystem aktiv = true und die Lösung zeichnen: Achsenbereich x und y (ganze Zahlen, wie in der Aufgabe), cm = Zentimeter je Einheit (wie in der Aufgabe, sonst 0,5), alle Punkte mit Namen (pos = Lage der Beschriftung, „ro“ rechts oben; überlappende Namen mit „lo“, „ru“, „lu“ auseinanderziehen), Strecken bzw. Geraden (verlaengern = true für Geraden bis zum Rand, art „gestrichelt“ für Symmetrieachsen), Vielecke als Liste der Eckpunkt-Namen. Ohne Koordinatensystem aktiv = false und leere Listen. Die Zeichnung muss genau zur Erwartung passen.`;
+- „bilder“: Liste aller Zeichnungen; das Notenbuch zeichnet sie. aufgabe = Nummer der Aufgabe ab 1, stufe = Nummer der Stufe ab 0 (sonst -1). wo = „aufgabe“, wenn die Schüler das Bild für die Aufgabe brauchen (z. B. ein Diagramm zum Ablesen; es darf die Lösung nicht verraten), sonst „loesung“ (nur im Erwartungshorizont). Zu jeder Aufgabe, bei der gezeichnet wird, gehört ein Lösungsbild, das genau zur Erwartung passt. Felder, die eine Art nicht braucht, bleiben leer (Listen leer, Texte leer). zahlen = true schreibt Werte an; false, wenn die Schüler sie selbst ablesen oder bestimmen sollen.
+  - art „koordinaten“: x und y = [kleinster, größter Wert], schritt = [x, y] Abstand der Gitterlinien (höchstens 20 Schritte je Achse), cm = Zentimeter je Gitterschritt (wie in der Aufgabe, sonst 0,5), achsen = Beschriftung [x, y] (leer = x und y). punkte mit Namen (pos = Lage der Beschriftung: „ro“ rechts oben, „lo“, „ru“, „lu“; überlappende Namen auseinanderziehen), linien zwischen Punkten (verlaengern = true für Geraden, „gestrichelt“ für Symmetrieachsen), vielecke als Liste der Punktnamen. kurven für Funktionsgraphen: name (z. B. f), formel in x nur mit Zahlen, x, + - * / ^, Klammern, sqrt( ), sin( ), cos( ), tan( ), exp( ), ln( ), log( ), abs( ), pi, e (Winkel im Bogenmaß), von und bis = gezeichneter Bereich.
+  - art „saeulen“: werte = [{ n: Name, w: Wert }], achsen = [waagerecht, senkrecht mit Einheit], titel.
+  - art „kreis“: werte = [{ n: Name, w: Wert oder Prozent }], titel. Prozente und Winkel rechnet das Notenbuch aus.`;
 const MK_ANS = { type: 'object', additionalProperties: false, required: ['art', 'n'], properties: { art: { type: 'string', enum: ['linien', 'kaestchen', 'keine'] }, n: { type: 'integer' } } };
-const MK_BILD = { type: 'object', additionalProperties: false, required: ['aktiv', 'cm', 'x', 'y', 'punkte', 'linien', 'vielecke'],
-  properties: { aktiv: { type: 'boolean' }, cm: { type: 'number' }, x: { type: 'array', items: { type: 'integer' } }, y: { type: 'array', items: { type: 'integer' } },
+const MK_BILD = { type: 'object', additionalProperties: false, required: ['aufgabe', 'stufe', 'wo', 'art', 'titel', 'zahlen', 'cm', 'x', 'y', 'schritt', 'achsen', 'punkte', 'linien', 'vielecke', 'kurven', 'werte'],
+  properties: { aufgabe: { type: 'integer' }, stufe: { type: 'integer' }, wo: { type: 'string', enum: ['aufgabe', 'loesung'] }, art: { type: 'string', enum: ['koordinaten', 'saeulen', 'kreis'] },
+    titel: { type: 'string' }, zahlen: { type: 'boolean' }, cm: { type: 'number' }, x: { type: 'array', items: { type: 'number' } }, y: { type: 'array', items: { type: 'number' } },
+    schritt: { type: 'array', items: { type: 'number' } }, achsen: { type: 'array', items: { type: 'string' } },
+    kurven: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['name', 'formel', 'von', 'bis'], properties: { name: { type: 'string' }, formel: { type: 'string' }, von: { type: 'number' }, bis: { type: 'number' } } } },
+    werte: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['n', 'w'], properties: { n: { type: 'string' }, w: { type: 'number' } } } },
     punkte: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['n', 'x', 'y', 'pos'], properties: { n: { type: 'string' }, x: { type: 'number' }, y: { type: 'number' }, pos: { type: 'string', enum: ['ro', 'lo', 'ru', 'lu'] } } } },
     linien: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['von', 'bis', 'art', 'verlaengern'], properties: { von: { type: 'string' }, bis: { type: 'string' }, art: { type: 'string', enum: ['voll', 'gestrichelt'] }, verlaengern: { type: 'boolean' } } } },
     vielecke: { type: 'array', items: { type: 'array', items: { type: 'string' } } } } };
 const MK_TEILE = { type: 'array', items: { type: 'object', additionalProperties: false, required: ['text', 'punkte'], properties: { text: { type: 'string' }, punkte: { type: 'number' } } } };
 const MK_SCHEMA = {
-  type: 'object', additionalProperties: false, required: ['hinweis', 'schluss', 'aufgaben', 'hinweise_lehrkraft'],
+  type: 'object', additionalProperties: false, required: ['hinweis', 'schluss', 'aufgaben', 'bilder', 'hinweise_lehrkraft'],
   properties: {
     hinweis: { type: 'string' }, schluss: { type: 'string' }, hinweise_lehrkraft: { type: 'string' },
-    aufgaben: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['titel', 'punkte', 'text', 'teile', 'antwort', 'erwartung', 'bild', 'stufen'],
-      properties: { titel: { type: 'string' }, punkte: { type: 'number' }, text: { type: 'string' }, teile: MK_TEILE, antwort: MK_ANS, erwartung: { type: 'string' }, bild: MK_BILD,
-        stufen: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['punkte', 'text', 'teile', 'antwort', 'erwartung', 'bild'],
-          properties: { punkte: { type: 'number' }, text: { type: 'string' }, teile: MK_TEILE, antwort: MK_ANS, erwartung: { type: 'string' }, bild: MK_BILD } } } } } }
+    bilder: { type: 'array', items: MK_BILD },
+    aufgaben: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['titel', 'punkte', 'text', 'teile', 'antwort', 'erwartung', 'stufen'],
+      properties: { titel: { type: 'string' }, punkte: { type: 'number' }, text: { type: 'string' }, teile: MK_TEILE, antwort: MK_ANS, erwartung: { type: 'string' },
+        stufen: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['punkte', 'text', 'teile', 'antwort', 'erwartung'],
+          properties: { punkte: { type: 'number' }, text: { type: 'string' }, teile: MK_TEILE, antwort: MK_ANS, erwartung: { type: 'string' } } } } } } }
   }
 };
 const MK_FINAL_SCHEMA = {
@@ -4916,6 +5042,7 @@ async function mkKI(cls, tab, col, mk, job, files) {
     '\nWünsche: ' + (job.wunsch || '(keine)');
   const loadF = async f => { const r = await fetch(f['@microsoft.graph.downloadUrl']); if (!r.ok) throw new Error('„' + f.name + '“ konnte nicht geladen werden.'); return r.blob(); };
   const save2 = async (spec, label) => {
+    mkBilder(spec);
     spec.kopf = Object.assign({}, job.kopf, { punkte: mkSum(spec) }); spec.stufen = job.stufen || [];
     const v = (mk.v || 0) + 1;
     await mkPut(col, label + ' v' + v + '.docx', await mkDocx(spec, false), MK_DOCX);
@@ -4938,7 +5065,7 @@ async function mkKI(cls, tab, col, mk, job, files) {
     let last = '';
     if (mk.spec) { try { const r = await fetch(MK_ROOT + encodeURIComponent(col.id) + '/_ki/spec-v' + mk.spec + '.json:/content', { headers: { Authorization: 'Bearer ' + await getToken() } }); if (r.ok) last = await r.text(); } catch (e) {} }
     const spec = await mkKIJson(mkPersona(job) + MK_SYSTEM + `
-SICHTEN: Die Lehrkraft hat die Fassung in Word überarbeitet und hochgeladen (Text unten, mit ihren Änderungen und Kommentaren). Übernimm ihre Änderungen und Kommentare vollständig. Prüfe dann: Passen Aufgaben zum Material und zur Dauer? Stimmen Punkte, Summen und die beste Note je Stufe? Sind Arbeitsaufträge eindeutig, Rechtschreibung korrekt, Lösungen im Erwartungshorizont richtig und vollständig? Gib die verbesserte Fassung zurück. In „hinweise_lehrkraft“: was du geändert hast und warum, dazu Abwandlungsideen (andere Zahlen, zusätzliche Teilaufgabe, leichtere Fassung). Ändere nichts ohne Grund.`, MK_SCHEMA,
+SICHTEN: Die Lehrkraft hat die Fassung in Word überarbeitet und hochgeladen (Text unten, mit ihren Änderungen und Kommentaren). Übernimm ihre Änderungen und Kommentare vollständig. Prüfe dann: Passen Aufgaben zum Material und zur Dauer? Stimmen Punkte, Summen und die beste Note je Stufe? Sind Arbeitsaufträge eindeutig, Rechtschreibung korrekt, Lösungen im Erwartungshorizont richtig und vollständig? Gib die verbesserte Fassung zurück. In „hinweise_lehrkraft“: was du geändert hast und warum, dazu Abwandlungsideen (andere Zahlen, zusätzliche Teilaufgabe, leichtere Fassung). Ändere nichts ohne Grund. Die Zeichnungen gehören wieder vollständig in „bilder“ (in der letzten Beschreibung stehen sie unter „bild“ bei der Aufgabe).`, MK_SCHEMA,
       [{ type: 'text', text: angaben + '\n\nHochgeladene Fassung „' + f.name + '“:\n' + text + (last ? '\n\nLetzte Beschreibung von dir (JSON):\n' + last : '') }]);
     await save2(spec, 'Vorschlag');
     return;
@@ -4955,8 +5082,43 @@ SICHTEN: Die Lehrkraft hat die Fassung in Word überarbeitet und hochgeladen (Te
   if (hasPts && !await confirmDlg('Erwartungshorizont ersetzen', 'Es gibt schon vergebene Punkte. Die Aufgaben werden ersetzt, die Punkte passen dann evtl. nicht mehr. Weiter?', 'Ersetzen')) throw new Error('Abgebrochen – nichts geändert.');
   col.exam = Object.assign({ sol: [], key: EXAM_KEY.slice(), tend: false }, col.exam || {}, { text: String(o.text || ''), tasks });
   if (job.stufen && job.stufen.length > 1) col.exam.diff = { levels: job.stufen.map(l => ({ name: String(l.name || 'Stufe'), best: String(l.best || '1') })) };
-  col.scan = true; col.m = nowIso(); save(); render();
-  await mkPut(col, 'Hinweise ' + stamp + '.txt', 'Abgeschlossen: „' + f.name + '“ ist jetzt der Erwartungshorizont dieser Leistung (' + tasks.length + ' Aufgaben, ' + mkPkt(tasks.reduce((s, t) => s + t.max, 0)) + ' Punkte).', 'text/plain; charset=utf-8');
+  // Gezeichnete Lösungen als Musterlösung übernehmen (frühere automatische ersetzen, selbst gescannte bleiben)
+  let bild = '';
+  try {
+    const pages = eh ? await mkSolPages(await loadF(eh)) : [], auto = s => s.name.startsWith('scan-ml-'), alt = (col.exam.sol || []).filter(auto);
+    const neu = [];
+    for (const buf of pages) { const name = 'scan-ml-' + uid() + '.jpg'; await scanStore('readwrite', s => s.put(buf, name)); neu.push({ name, t: nowIso() }); }
+    if (alt.length) scanForget(alt.map(s => s.name));
+    col.exam.sol = (col.exam.sol || []).filter(s => !auto(s)).concat(neu);
+    bild = neu.length ? ' Die gezeichneten Lösungen sind als Musterlösung übernommen.' : '';
+  } catch (e) { bild = ' Die gezeichneten Lösungen konnten nicht übernommen werden: ' + e.message; }
+  col.scan = true; col.m = nowIso(); save(); render(); scanSync();
+  await mkPut(col, 'Hinweise ' + stamp + '.txt', 'Abgeschlossen: „' + f.name + '“ ist jetzt der Erwartungshorizont dieser Leistung (' + tasks.length + ' Aufgaben, ' + mkPkt(tasks.reduce((s, t) => s + t.max, 0)) + ' Punkte).' + bild, 'text/plain; charset=utf-8');
+}
+/* Bilder aus dem Erwartungshorizont (Word) als Seiten der Musterlösung: über jedem Bild steht die Aufgabe (und Stufe), mehrere Bilder je Seite. */
+async function mkSolPages(blob) {
+  const Z = await mkZip(), z = await Z.loadAsync(blob), xml = async n => new DOMParser().parseFromString(z.file(n) ? await z.file(n).async('string') : '<x/>', 'application/xml');
+  const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main', R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const rel = new Map([...(await xml('word/_rels/document.xml.rels')).getElementsByTagName('Relationship')].map(r => [r.getAttribute('Id'), r.getAttribute('Target')]));
+  const list = []; let auf = '', st = '', loes = false;   // loes: steht nach „Erwartung:“, ist also eine Lösung
+  for (const n of (await xml('word/document.xml')).getElementsByTagName('*')) {
+    if (n.localName === 'p' && n.namespaceURI === W) {
+      const t = [...n.getElementsByTagNameNS(W, 't')].map(x => x.textContent).join('').trim(), a = /^Aufgabe \d+/.exec(t), s = /^„([^“]+)“/.exec(t);
+      if (a) { auf = a[0]; st = ''; loes = false; } else if (s && n.parentNode.localName === 'tc') { st = ', Stufe ' + s[1]; loes = false; } else if (/^Erwartung:/.test(t)) loes = true;
+    } else if (n.localName === 'tbl') st = '';
+    else if (n.localName === 'blip') { const f = z.file('word/' + rel.get(n.getAttributeNS(R, 'embed'))); if (f && /\.(png|jpe?g)$/i.test(f.name)) list.push({ t: (loes ? 'Lösung zu ' : 'Vorgabe zu ') + (auf || 'Aufgabe') + st, f }); }
+  }
+  const PW = 1240, PH = 1754, out = []; let cv = null, g = null, y = 0;
+  const done = async () => { if (cv) out.push(await scanJpeg(cv)); cv = null; };
+  for (const b of list) {
+    const img = await createImageBitmap(await b.f.async('blob')), k = Math.min(1.4, (PW - 120) / img.width, (PH - 160) / img.height), hh = img.height * k + 90;
+    if (cv && y + hh > PH - 30) await done();
+    if (!cv) { cv = document.createElement('canvas'); cv.width = PW; cv.height = PH; g = cv.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, PW, PH); y = 40; }
+    g.fillStyle = '#000'; g.font = 'bold 30px Calibri, Arial, sans-serif'; g.textBaseline = 'top'; g.fillText(b.t, 60, y);
+    g.drawImage(img, 60, y + 48, img.width * k, img.height * k); y += hh;
+  }
+  await done();
+  return out;
 }
 async function mkDialog(tab, col) {
   const cls = S.classes.find(c => c.tabs.includes(tab));
