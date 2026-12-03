@@ -234,6 +234,18 @@ button.maskdel { position: absolute; right: -2px; top: 100%; width: 40px; height
 button.maskitem { display: block; text-align: left; padding: 6px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
 .maskitem span { display: block; font-size: 13px; margin-bottom: 4px; }
 .maskitem canvas { display: block; width: 100%; height: auto; border-top: 1px solid var(--line); }
+.kibar { display: flex; align-items: center; gap: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; }
+.kibar[hidden] { display: none; }
+#kibar { position: fixed; z-index: 35; left: 50%; transform: translateX(-50%); bottom: calc(10px + env(safe-area-inset-bottom)); width: min(620px, calc(100vw - 20px)); box-sizing: border-box; box-shadow: 0 6px 24px rgba(0, 0, 0, .22); }
+.kislot { margin-bottom: 14px; }
+.kibar .kim { flex: 1; min-width: 0; font-size: 14px; overflow-wrap: anywhere; }
+.kibar .kim span { font-size: 13px; color: var(--muted); }
+.kibar button { flex: none; }
+.kib { height: 8px; border-radius: 4px; background: var(--line); margin: 6px 0 4px; overflow: hidden; }
+.kib i { display: block; height: 100%; background: var(--accent); transition: width .4s; }
+.kib.wait i { background: #b98a2f; }
+@media (max-width: 480px) { .kibar:has(> .iconbtn) { flex-wrap: wrap; justify-content: flex-end; gap: 8px 12px; } .kibar:has(> .iconbtn) .kim { flex: 1 0 100%; } }
+body.haskibar { padding-bottom: 130px; }
 .maskitem.bad { border-color: var(--bad); }
 .maskitem.bad span { color: var(--bad); }
 .exkeyrow input[type=range] { width: 100%; }
@@ -5498,10 +5510,92 @@ async function orderCorrection(cls, tab, col, progress) {
 /* Kollegen-Seite: Statt des Laptops prüft die KI alle gescannten Arbeiten einer Leistung nacheinander
    (über den Server der Lehrkraft, ohne Namen). Die Vorschläge stehen danach im Korrekturfenster; eingetragen
    wird nichts, bis die Lehrkraft übernimmt. */
+/* Der Lauf gehört zum Notenbuch, nicht zum Fenster: Er läuft beim Weiterarbeiten weiter und merkt sich auf dem
+   Gerät, welche Arbeiten dazugehören. Klasse, Fach und Leistung werden vor und nach jeder Antwort neu gesucht,
+   weil der OneDrive-Abgleich den Stand zwischendurch austauschen kann. */
+const KIRUN_KEY = 'notenbuch.kirun' + ENV;
+let kiJob = IS_KOLLEGEN ? readJson(KIRUN_KEY) : null, kiOn = false, kiStop = false, kiLock = null, kiTimes = [];
+const kiKeep = () => { try { if (kiJob) localStorage.setItem(KIRUN_KEY, JSON.stringify(kiJob)); else localStorage.removeItem(KIRUN_KEY); } catch (e) {} };
+const kiSig = (tab, sid, colId) => scanPages(tab, sid, colId).map(p => p.name + ':' + pageDeg(tab, sid, p)).join(',');
+function kiFind() {
+  const j = kiJob, cls = j && S.classes.find(c => c.id === j.c), tab = cls && cls.tabs.find(t => t.id === j.t), col = tab && tab.columns.find(c => c.id === j.l);
+  if (!col || !col.exam) return null;
+  const list = j.s.map(x => ({ ...x, st: cls.students.find(s => s.id === x.i) })).filter(x => x.st);
+  return { cls, tab, col, list, open: list.filter(x => !getCell(tab, x.i, col.id + ':k')) };
+}
+async function kiAwake(on) {   // Bildschirm anlassen, soweit das Gerät es kann
+  try {
+    if (on && navigator.wakeLock && !document.hidden) kiLock = await navigator.wakeLock.request('screen');
+    else if (!on && kiLock) { const l = kiLock; kiLock = null; await l.release(); }
+  } catch (e) {}
+}
+document.addEventListener('visibilitychange', () => { if (kiOn && !document.hidden) kiAwake(true); });
+async function kiGo() {
+  if (kiOn || !kiFind()) return;
+  kiOn = true; kiStop = false; kiTimes = []; kiJob.msg = ''; kiJob.bad = {}; kiKeep(); kiDraw(); kiAwake(true);
+  let again = 0;
+  try {
+    while (!kiStop) {
+      const f = kiFind(); if (!f) break;
+      const x = f.open.find(o => !kiJob.bad[o.i]); if (!x) break;
+      const kz = 'S' + (f.cls.students.indexOf(x.st) + 1), t0 = Date.now();
+      let hid = document.hidden; const mark = () => { if (document.hidden) hid = true; };
+      document.addEventListener('visibilitychange', mark);
+      try {
+        // Nur genau die Seiten senden, deren Namen beim Start abgedeckt und kontrolliert wurden.
+        if (kiSig(f.tab, x.i, f.col.id) !== x.p) throw new Error('Die Seiten haben sich geändert. Bitte über „KI prüfen lassen“ neu starten.');
+        const k = await examAskKI(f.cls, f.tab, x.st, f.col, scanPages(f.tab, x.i, f.col.id), (kiConf().key || '').trim());
+        const g = kiFind(); if (!g || !g.list.some(o => o.i === x.i)) continue;
+        setCell(g.tab, x.i, g.col.id + ':k', k); save(); again = 0; kiTimes.push(Date.now() - t0);
+        if (!/^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || '') && !reorder) render();
+      } catch (e) {
+        const net = /Internet|anzeigen|geladen|Zu viele/.test(e.message) || e instanceof TypeError;
+        if (net && again < 2 && (hid || /Zu viele/.test(e.message))) {   // App war im Hintergrund oder die KI ist kurz überlastet: noch einmal
+          again++;
+          if (document.hidden) await new Promise(r => { const b = () => { if (!document.hidden) { document.removeEventListener('visibilitychange', b); r(); } }; document.addEventListener('visibilitychange', b); });
+          await new Promise(r => setTimeout(r, /Zu viele/.test(e.message) ? 20000 : 1500));
+        } else if (net || /Zugangscode|Guthaben|anmelden/.test(e.message)) { if (kiJob) kiJob.msg = e.message; break; }
+        else if (kiJob) { kiJob.bad[x.i] = kz + ': ' + e.message; again = 0; }
+      } finally { document.removeEventListener('visibilitychange', mark); }
+      kiKeep(); kiDraw();
+    }
+  } finally { kiOn = false; kiStop = false; kiAwake(false); kiKeep(); kiDraw(); }
+}
+function kiDraw() {
+  let bar = document.getElementById('kibar');
+  const f = kiJob && kiFind();
+  if (kiJob && !f && !kiOn) { kiJob = null; kiKeep(); }
+  const make = () => {
+    const n = f.list.length, ok = n - f.open.length, done = !f.open.length, bad = Object.values(kiJob.bad || {});
+    const avg = kiTimes.length ? kiTimes.reduce((a, b) => a + b, 0) / kiTimes.length : 60000, min = Math.max(1, Math.round(f.open.length * avg / 60000));
+    const title = done ? (n === 1 ? 'Die Arbeit ist geprüft' : 'Alle ' + n + ' Arbeiten geprüft') : (kiOn ? 'KI prüft ' + f.col.name : 'Unterbrochen') + ' · ' + ok + ' von ' + n + ' fertig';
+    const sub = done ? 'Vorschläge bitte noch ansehen' : kiOn ? (kiStop ? 'Wird nach dieser Arbeit angehalten …' : 'noch etwa ' + min + (min === 1 ? ' Minute' : ' Minuten')) :
+      kiJob.msg || (bad.length ? 'Nicht geklappt – ' + bad.join(' · ') : 'Die fertigen Ergebnisse sind gespeichert');
+    const btn = done ? h('button', { type: 'button', class: 'primary', onclick: () => {
+        kiJob = null; kiKeep(); kiDraw();
+        if (document.querySelector('dialog[open]')) return;
+        S.ui.classId = f.cls.id; S.ui.tabId = f.tab.id; save(); render(); kiBatch(f.cls, f.tab);
+      } }, 'Ansehen') :
+      kiOn ? h('button', { type: 'button', disabled: kiStop, onclick: () => { kiStop = true; kiDraw(); } }, 'Anhalten') :
+      h('button', { type: 'button', class: 'primary', onclick: kiGo }, 'Weitermachen');
+    return [h('div', { class: 'kim' }, h('b', {}, title), h('div', { class: 'kib' + (!kiOn && !done ? ' wait' : ''), role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': n, 'aria-valuenow': ok, 'aria-label': 'Fortschritt' },
+      h('i', { style: 'width:' + Math.max(3, ok / n * 100) + '%' })), h('span', {}, sub)), btn,
+      kiOn ? null : iconBtn('close', 'Ausblenden', () => { kiJob = null; kiKeep(); kiDraw(); })].filter(Boolean);
+  };
+  if (!f) { if (bar) bar.remove(); }
+  else {
+    if (!bar) { bar = h('div', { id: 'kibar', class: 'kibar' }); document.body.append(bar); }
+    bar.replaceChildren(...make());
+  }
+  document.body.classList.toggle('haskibar', !!f);
+  document.querySelectorAll('.kislot').forEach(s => { s.hidden = !f; s.replaceChildren(...(f ? make() : [])); });
+  document.dispatchEvent(new Event('kirun'));
+}
+if (kiJob) setTimeout(kiDraw, 1200);
 async function kiBatch(cls, tab) {
   const key = (kiConf().key || '').trim();
   const cols = tab ? tab.columns.filter(c => c.scan) : [];
-  let busy = false;
+  const shows = [];
   const runBox = h('div', {}, !key ? h('p', { class: 'hint' }, 'Zuerst in den Einstellungen (Lasche rechts) den „KI-Zugangscode“ eintragen.') :
     cols.length ? cols.map(col => {
       const withPages = () => cls.students.filter(s => scanPages(tab, s.id, col.id).length);
@@ -5512,25 +5606,15 @@ async function kiBatch(cls, tab) {
         const n = withPages().length, o = open().length;
         st.textContent = !col.exam ? 'Zuerst in der Leistung „Leistung korrigieren“ einschalten und den Erwartungshorizont anlegen.' :
           n + ' von ' + cls.students.length + ' Arbeiten gescannt · ' + (o ? o + ' noch ohne KI-Vorschlag' : 'alle mit KI-Vorschlag');
-        btn.disabled = busy || !col.exam || !col.exam.tasks.length || !o;
+        btn.disabled = kiOn || !col.exam || !col.exam.tasks.length || !o;
       };
       btn.addEventListener('click', async () => {
         const list = open(); if (!list.length) return;
-        if (!await maskDialog(cls, tab, col, list)) return;
-        busy = true; btn.disabled = true;
-        let ok = 0; const bad = [];
-        for (let i = 0; i < list.length; i++) {
-          const s = list[i];
-          st.textContent = 'Arbeit ' + (i + 1) + ' von ' + list.length + ' … (je etwa eine Minute, Fenster bitte offen lassen)';
-          try {
-            const k = await examAskKI(cls, tab, s, col, scanPages(tab, s.id, col.id), key);
-            setCell(tab, s.id, col.id + ':k', k); save(); ok++;
-          } catch (e) { bad.push('S' + (cls.students.indexOf(s) + 1) + ': ' + e.message); if (/Zugangscode|Guthaben|Internet/.test(e.message)) break; }
-        }
-        busy = false; render(); show(); drawAccept();
-        st.textContent = ok + ' Arbeiten geprüft.' + (bad.length ? ' Nicht geklappt – ' + bad.join(' · ') : ' Die Vorschläge stehen im Korrekturfenster (Feld „P“).');
+        if (kiOn || !await maskDialog(cls, tab, col, list) || kiOn) return;
+        kiJob = { c: cls.id, t: tab.id, l: col.id, s: list.map(s => ({ i: s.id, p: kiSig(tab, s.id, col.id) })), bad: {}, at: nowIso() };
+        kiGo();
       });
-      show();
+      show(); shows.push(show);
       return h('div', { class: 'exrow inboxrow' }, h('span', { class: 'grow' }, h('b', {}, col.name), h('br'), st), btn);
     }) : h('p', { class: 'hint' }, 'In diesem Fach hat noch keine Leistung „Scans ablegen“.'));
   const acceptBox = h('div', {});
@@ -5544,8 +5628,14 @@ async function kiBatch(cls, tab) {
     }) : [h('p', { class: 'hint' }, 'Keine offenen Vorschläge.')]));
   };
   drawAccept();
-  return dlg('Korrektur', h('div', {}, h('h3', { class: 'sec' }, 'KI vorkorrigieren lassen'), runBox,
+  const upd = () => { shows.forEach(f => f()); drawAccept(); };
+  document.addEventListener('kirun', upd);
+  const p = dlg('Korrektur', h('div', {}, h('div', { class: 'kibar kislot', hidden: true }), h('h3', { class: 'sec' }, 'KI vorkorrigieren lassen'), runBox,
+    h('p', { class: 'hint' }, 'Während die KI prüft, lässt sich dieses Fenster schließen und im Notenbuch weiterarbeiten. Das Notenbuch selbst bitte offen lassen.'),
     h('h3', { class: 'sec low' }, 'Punkte und Noten übernehmen'), acceptBox), [{ label: 'Schließen', value: null }]);
+  kiDraw();
+  p.then(() => document.removeEventListener('kirun', upd));
+  return p;
 }
 async function fetchCorrections(cls, tab) {
   if (IS_KOLLEGEN) return kiBatch(cls, tab);
