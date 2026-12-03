@@ -182,7 +182,8 @@ button.chip { border-radius: 999px; background: var(--soft); border-color: var(-
 .tour-hole { position: absolute; border-radius: 12px; box-shadow: 0 0 0 9999px rgba(20, 24, 30, .62); outline: 2px solid #fff; pointer-events: none; transition: left .2s, top .2s, width .2s, height .2s; }
 .tour-box { position: absolute; background: var(--panel); color: var(--text, #1c1c1e); border-radius: 14px; padding: 14px 16px; box-shadow: 0 10px 30px rgba(0, 0, 0, .35); }
 .tour-box p { margin: 6px 0 12px; line-height: 1.4; }
-.tour-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.tour-head { display: flex; align-items: center; gap: 10px; }
+.tour-head b { flex: 1; }
 .tour-btns { display: flex; gap: 8px; align-items: center; }
 .tour-btns .grow { flex: 1; }
 .tour-btns button { min-height: 40px; }
@@ -379,6 +380,7 @@ body.drawer-open #drawerShade { opacity: 1; pointer-events: auto; }
 .panel > .tablewrap:first-child { margin-top: 26px; }
 button.iconbtn.corner { position: absolute; top: -18px; right: -10px; z-index: 3; box-shadow: var(--shadow); }
 .dlg-actions .left { margin-right: auto; }
+.dlg-actions .right { margin-left: auto; }
 .catrow { display: grid; grid-template-columns: 1fr 90px auto; gap: 8px; margin-bottom: 8px; align-items: center; }
 /* Eigene Noten-Tasten auf iPhone/iPad statt der Bildschirmtastatur */
 .gpad { position: fixed; left: 0; right: 0; bottom: 0; z-index: 50; background: var(--head); border-top: 1px solid var(--line); box-shadow: 0 -6px 18px rgba(0,0,0,.08);
@@ -1463,57 +1465,60 @@ async function schuleDialog() {
     [{ label: 'Abbrechen', value: null }, { label: 'Übernehmen', primary: true, fn: () => f.read() }]);
   if (r) saveSchule(r);
 }
+/* Wunsch der Lehrkraft (04.12.2026): oben links X, kein Haken; unten „‹ Zurück“ links und „Weiter ›“ rechts.
+   Eingaben werden in beide Richtungen gespeichert, leere Felder sind erlaubt. */
 async function intro() {
   try { localStorage.setItem(INTRO_KEY, '1'); } catch (e) {}
-  const N = IS_KOLLEGEN ? 6 : 5;
-  const head = (n, t) => h('p', { class: 'hint' }, 'Schritt ' + n + ' von ' + N + ' · ' + t);
-  const step = (title, content, last) => dlg(title, content, Object.assign([{ label: 'Überspringen', value: 'skip' }, { label: last || 'Weiter', primary: true, value: 'ok' }], { noFeedback: true }));
-  // 1 Willkommen
-  if (await step('Willkommen', h('div', { class: 'intro' }, head(1, 'Willkommen'),
-    h('p', {}, IS_KOLLEGEN ? 'Schön, dass du das Notenbuch testest! In ein paar Schritten ist es eingerichtet – jeder Schritt lässt sich überspringen und später in den Einstellungen nachholen.'
-      : 'In ein paar Schritten ist das Notenbuch eingerichtet. Jeder Schritt lässt sich überspringen und später in den Einstellungen nachholen.'),
-    IS_KOLLEGEN ? h('p', { class: 'hint' }, 'Bitte führe deine Noten während des Tests zur Sicherheit auch wie gewohnt weiter.') : null)) === null) return;
-  // 2 Name
-  const nm = h('input', { type: 'text', value: S.settings.name || '', autocomplete: 'off', autocapitalize: 'words', maxlength: 30 });
-  const r2 = await step('Begrüßung', h('div', {}, head(2, 'Name'), field('Dein Vorname (für die Begrüßung, leer lassen für keine Anrede)', nm)));
-  if (r2 === null) return;
-  if (r2 === 'ok' && nm.value.trim() !== (S.settings.name || '')) { S.settings.name = nm.value.trim(); S.settings.m = nowIso(); save(); greet(); }
-  // 3 Schule
-  const sf = schuleFields();
-  const r3 = await step('Meine Schule', h('div', {}, head(3, 'Schule'), h('p', {}, 'Danach richtet die KI Überprüfungen aus: Lehrplan, Operatoren und Anforderungsbereiche deines Landes, passend zur Schulform.'), sf.el));
-  if (r3 === null) return;
-  if (r3 === 'ok') saveSchule(sf.read());
-  // 4 Home-Bildschirm
-  // Handy und iPad: Home-Bildschirm, Laptop: Favoritenleiste
   const mobil = /iPhone|iPad|iPod|Android/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
-  if (await step(mobil ? 'Auf den Home-Bildschirm' : 'In die Favoritenleiste', h('div', {}, head(4, mobil ? 'Home-Bildschirm' : 'Favoritenleiste'), h('p', {}, homeHint()),
-    h('p', { class: 'hint' }, mobil ? 'Vom Home-Bildschirm aus startet das Notenbuch wie eine App, und der Browser löscht die Daten nicht nach längerer Pause.'
-      : 'Auf iPad und Handy legst du es stattdessen auf den Home-Bildschirm. Wie das geht, steht dort an dieser Stelle.'))) === null) return;
-  // 5 KI-Code (nur Kollegen-Seite)
-  if (IS_KOLLEGEN) {
-    const kc = h('input', { type: 'text', value: kiConf().key || '', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' });
-    const r5 = await step('KI freischalten', h('div', {}, head(5, 'KI'), h('p', {}, 'Mit dem Code aus der Einladung kann die KI Klausuren vorkorrigieren, Überprüfungen erstellen und Noten aus freien Sätzen eintragen. Sie macht nur Vorschläge, du entscheidest.'), field('KI-Zugangscode', kc)));
-    if (r5 === null) return;
-    if (r5 === 'ok' && kc.value.trim()) { try { localStorage.setItem(KI_KEY, JSON.stringify(Object.assign({}, kiConf(), { on: true, key: kc.value.trim() }))); } catch (e) {} }
+  // Jeder Schritt liefert { t: Überschrift, el: Inhalt, save?: Eingaben übernehmen }
+  const steps = [
+    () => ({ t: 'Willkommen', el: [
+      h('p', {}, IS_KOLLEGEN ? 'Schön, dass du das Notenbuch testest! In ein paar Schritten ist es eingerichtet.' : 'In ein paar Schritten ist das Notenbuch eingerichtet.'),
+      h('p', {}, 'Felder kannst du leer lassen und später in den Einstellungen ergänzen.'),
+      IS_KOLLEGEN ? h('p', { class: 'hint' }, 'Bitte führe deine Noten während des Tests zur Sicherheit auch wie gewohnt weiter.') : null] }),
+    () => {
+      const nm = h('input', { type: 'text', value: S.settings.name || '', autocomplete: 'off', autocapitalize: 'words', maxlength: 30 });
+      return { t: 'Begrüßung', el: [field('Dein Vorname (leer lassen für keine Anrede)', nm)],
+        save: () => { const v = nm.value.trim(); if (v !== (S.settings.name || '')) { S.settings.name = v; S.settings.m = nowIso(); save(); greet(); } } };
+    },
+    () => {
+      const sf = schuleFields(), old = JSON.stringify(sf.read());
+      return { t: 'Meine Schule', el: [h('p', {}, 'Danach richtet die KI Überprüfungen aus: Lehrplan, Operatoren und Anforderungsbereiche deines Landes, passend zur Schulform.'), sf.el],
+        save: () => { if (JSON.stringify(sf.read()) !== old) saveSchule(sf.read()); } };
+    },
+    // Handy und iPad: Home-Bildschirm, Laptop: Favoritenleiste
+    () => ({ t: mobil ? 'Auf den Home-Bildschirm' : 'In die Favoritenleiste', el: [h('p', {}, homeHint()),
+      h('p', { class: 'hint' }, mobil ? 'Vom Home-Bildschirm aus startet das Notenbuch wie eine App, und der Browser löscht die Daten nicht nach längerer Pause.'
+        : 'Auf iPad und Handy legst du es stattdessen auf den Home-Bildschirm. Wie das geht, steht dort an dieser Stelle.')] }),
+    IS_KOLLEGEN ? () => {
+      const kc = h('input', { type: 'text', value: kiConf().key || '', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' });
+      return { t: 'KI freischalten', el: [h('p', {}, 'Mit dem Code aus der Einladung kann die KI Klausuren vorkorrigieren, Überprüfungen erstellen und Noten aus freien Sätzen eintragen. Sie macht nur Vorschläge, du entscheidest.'), field('KI-Zugangscode', kc)],
+        save: () => { const v = kc.value.trim(); if (v !== (kiConf().key || '')) { try { localStorage.setItem(KI_KEY, JSON.stringify(Object.assign({}, kiConf(), { on: !!v, key: v }))); } catch (e) {} } } };
+    } : null,
+    () => ({ t: 'Abgleich mit OneDrive', el: auth ? [h('p', {}, 'Der Abgleich ist schon eingerichtet. Deine Daten liegen auf deinen Geräten und in deinem eigenen OneDrive.')] : [
+      h('p', {}, 'Mit deinem Microsoft-Konto gleicht das Notenbuch iPhone, iPad und Laptop ab und sichert alles in deinem eigenen OneDrive. Ein kostenloses Konto (z. B. über outlook.com) genügt.'),
+      h('p', {}, h('button', { type: 'button', onclick: () => { try { localStorage.setItem(TOUR_KEY, '1'); } catch (e) {} login(false); } }, 'Jetzt anmelden')),
+      h('p', { class: 'hint' }, 'Geht auch später: Lasche rechts, „Automatischer Abgleich“.')] })
+  ].filter(Boolean);
+  for (let i = 0; i < steps.length;) {
+    const s = steps[i](), last = i === steps.length - 1;
+    const r = await dlg(s.t, h('div', { class: 'intro' }, h('p', { class: 'hint' }, 'Schritt ' + (i + 1) + ' von ' + steps.length), ...s.el.filter(Boolean)),
+      [i ? { label: '‹ Zurück', value: 'back' } : null, { label: last ? 'Rundgang ›' : 'Weiter ›', primary: true, button: true, cls: 'primary right', value: 'next' }].filter(Boolean));
+    if (r === null) return;   // X
+    if (s.save) s.save();
+    i += r === 'back' ? -1 : 1;
   }
-  // letzter Schritt: Abgleich, danach Rundgang
-  const conn = !!auth;
-  const rL = await dlg('Abgleich mit OneDrive', h('div', {}, head(N, 'Abgleich'),
-    h('p', {}, conn ? 'Der Abgleich ist schon eingerichtet. Deine Daten liegen auf deinen Geräten und in deinem eigenen OneDrive.'
-      : 'Mit deinem Microsoft-Konto gleicht das Notenbuch iPhone, iPad und Laptop ab und sichert alles in deinem eigenen OneDrive. Ein kostenloses Konto (z. B. über outlook.com) genügt.'),
-    h('p', { class: 'hint' }, 'Danach zeigt ein kurzer Rundgang die wichtigsten Knöpfe.')),
-    Object.assign(conn ? [{ label: 'Später', value: 'skip' }, { label: 'Rundgang starten', primary: true, value: 'tour' }]
-      : [{ label: 'Später', value: 'tour' }, { label: 'Jetzt anmelden', primary: true, value: 'login' }], { noFeedback: true }));
-  if (rL === 'login') { try { localStorage.setItem(TOUR_KEY, '1'); } catch (e) {} login(false); return; }
-  if (rL === 'tour') tour();
+  tour();
 }
 /* Rundgang: Knopf für Knopf hervorheben (dunkler Hintergrund, Ausschnitt um den Knopf, Erklärung daneben).
    Fehlt ein Knopf in der aktuellen Ansicht, wird der Schritt übersprungen. */
 async function tour() {
   try { localStorage.removeItem(TOUR_KEY); } catch (e) {}
   if (!S.classes.length) {
-    const r = await confirmDlg('Rundgang', 'Für den Rundgang eine Beispielklasse laden? Sie lässt sich danach wieder löschen.', 'Beispielklasse laden');
-    if (r) await loadDemo();
+    const r = await dlg('Rundgang', h('p', {}, 'Für den Rundgang eine Beispielklasse laden? Sie lässt sich danach wieder löschen.'),
+      [{ label: 'Ohne Beispielklasse', value: 'nein' }, { label: 'Beispielklasse laden', primary: true, button: true, cls: 'primary right', value: 'ja' }]);
+    if (r === null) return;
+    if (r === 'ja') await loadDemo();
   }
   // Ansicht mit Noten öffnen, damit die Knöpfe sichtbar sind
   const cls = curClass() || S.classes[0];
@@ -1554,10 +1559,9 @@ async function tour() {
       const s = list[i], el = document.querySelector(s.sel);
       if (!seen(el)) { if (i < list.length - 1) { i++; return show(); } return end(); }
       el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-      box.replaceChildren(h('div', { class: 'tour-head' }, h('b', {}, s.t), h('span', { class: 'hint' }, (i + 1) + ' / ' + list.length)), h('p', {}, s.x),
-        h('div', { class: 'tour-btns' }, h('button', { type: 'button', onclick: end }, 'Beenden'), h('span', { class: 'grow' }),
-          i ? h('button', { type: 'button', onclick: () => { i--; show(); } }, 'Zurück') : null,
-          h('button', { type: 'button', class: 'primary', onclick: () => { if (i < list.length - 1) { i++; show(); } else end(); } }, i < list.length - 1 ? 'Weiter' : 'Fertig')));
+      box.replaceChildren(h('div', { class: 'tour-head' }, iconBtn('close', 'Rundgang schließen', end), h('b', {}, s.t), h('span', { class: 'hint' }, (i + 1) + ' / ' + list.length)), h('p', {}, s.x),
+        h('div', { class: 'tour-btns' }, i ? h('button', { type: 'button', onclick: () => { i--; show(); } }, '‹ Zurück') : null, h('span', { class: 'grow' }),
+          h('button', { type: 'button', class: 'primary', onclick: () => { if (i < list.length - 1) { i++; show(); } else end(); } }, i < list.length - 1 ? 'Weiter ›' : 'Fertig')));
       last = ''; place();
     };
     timer = setInterval(place, 200);
