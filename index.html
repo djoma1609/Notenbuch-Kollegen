@@ -1435,7 +1435,7 @@ function homeHint() {
   const ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
   if (ios) return 'In Safari auf das Teilen-Symbol tippen (Quadrat mit Pfeil nach oben), dann „Zum Home-Bildschirm“. Danach das Notenbuch immer über das neue Symbol öffnen.';
   if (/Android/.test(ua)) return 'In Chrome oben rechts auf ⋮ tippen, dann „Zum Startbildschirm hinzufügen“ oder „App installieren“.';
-  return 'Am Laptop in Edge oder Chrome rechts in der Adressleiste auf „App installieren“ klicken. Ein Lesezeichen geht auch.';
+  return (/Macintosh/.test(ua) ? 'Cmd + D' : 'Strg + D') + ' drücken und als Ordner die Favoritenleiste wählen (in Chrome heißt sie Lesezeichenleiste). Dann ist das Notenbuch immer oben im Browser mit einem Klick offen.';
 }
 /* ---------- Einrichtung (Assistent) und Rundgang ----------
    Beim ersten Öffnen (Test- und Kollegen-Seite) führt ein Assistent Schritt für Schritt durch die Angaben:
@@ -1484,8 +1484,11 @@ async function intro() {
   if (r3 === null) return;
   if (r3 === 'ok') saveSchule(sf.read());
   // 4 Home-Bildschirm
-  if (await step('Auf den Home-Bildschirm', h('div', {}, head(4, 'Home-Bildschirm'), h('p', {}, homeHint()),
-    h('p', { class: 'hint' }, 'Vom Home-Bildschirm aus startet das Notenbuch wie eine App, und der Browser löscht die Daten nicht nach längerer Pause.'))) === null) return;
+  // Handy und iPad: Home-Bildschirm, Laptop: Favoritenleiste
+  const mobil = /iPhone|iPad|iPod|Android/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+  if (await step(mobil ? 'Auf den Home-Bildschirm' : 'In die Favoritenleiste', h('div', {}, head(4, mobil ? 'Home-Bildschirm' : 'Favoritenleiste'), h('p', {}, homeHint()),
+    h('p', { class: 'hint' }, mobil ? 'Vom Home-Bildschirm aus startet das Notenbuch wie eine App, und der Browser löscht die Daten nicht nach längerer Pause.'
+      : 'Auf iPad und Handy legst du es stattdessen auf den Home-Bildschirm. Wie das geht, steht dort an dieser Stelle.'))) === null) return;
   // 5 KI-Code (nur Kollegen-Seite)
   if (IS_KOLLEGEN) {
     const kc = h('input', { type: 'text', value: kiConf().key || '', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' });
