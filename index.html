@@ -1295,6 +1295,11 @@ async function calcSettings() {
   const c = calcFields();
   await dlg('Berechnung der Jahresnote', h('div', {}, c.tendEl, c.weightEl), [{ label: 'Fertig', primary: true, fn: () => { c.commit(); return 'ok'; } }]);
 }
+/* Eine der beiden Einstellungen als eigenes Fenster (part = 'tendEl' oder 'weightEl'). */
+async function calcWindow(title, part) {
+  const c = calcFields();
+  await dlg(title, c[part], [{ label: 'Fertig', primary: true, fn: () => { c.commit(); return 'ok'; } }]);
+}
 
 /* ---------- Einstellungs-Leiste am rechten Rand ----------
    Die Lasche am Rand (‹) schiebt alle Einstellungen von rechts herein, (›) schließt sie wieder. */
@@ -1343,8 +1348,9 @@ function renderDrawer() {
   document.getElementById('drawer').replaceChildren(...[
     h('h2', {}, 'Einstellungen'),
     tsToggle(),
-    ...fold('Tendenz der Note', calc.tendEl),
-    ...fold('Berechnung der Jahresnote', calc.weightEl),
+    // Richten sich wie alle Optionen nach „Optionen hier aufklappen“ (aus = eigenes Fenster)
+    ...(folding ? fold('Tendenz der Note', calc.tendEl) : act('Tendenz der Note', () => calcWindow('Tendenz der Note', 'tendEl'))),
+    ...(folding ? fold('Berechnung der Jahresnote', calc.weightEl) : act('Berechnung der Jahresnote', () => calcWindow('Berechnung der Jahresnote', 'weightEl'))),
     tab ? sec(tab.name) : null,
     tab && tab.created && S.settings.showTs ? h('p', { class: 'hint' }, 'Angelegt: ' + fmtTs(tab.created, true)) : null,
     ...(tab && tab.type === 'grades' ? act('Gewichtung der Bereiche', () => editCategories(tab)) : []),
