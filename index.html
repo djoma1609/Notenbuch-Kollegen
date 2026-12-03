@@ -222,6 +222,20 @@ td.cell.check { background: #fff1b8; }
 .masked td.cell input.grade::placeholder { color: transparent !important; }
 .exkeys { display: grid; gap: 6px; }
 .exkeyrow { display: grid; grid-template-columns: 5.5em 1fr 3.4em 1em 5.5em; align-items: center; gap: 6px; font-size: 14px; }
+dialog.dlg.maskdlg { width: min(820px, calc(100vw - 16px)); max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px); overflow: auto; }
+.maskstage { position: relative; width: fit-content; max-width: 100%; margin: 0 auto; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: #fff; }
+.maskstage canvas { display: block; max-width: 100%; max-height: 60vh; width: auto; height: auto; }
+.masklayer { position: absolute; inset: 0; touch-action: none; cursor: crosshair; user-select: none; -webkit-user-select: none; }
+.maskbox { position: absolute; background: rgba(0, 0, 0, .55); outline: 2px solid #000; cursor: move; }
+button.maskdel { position: absolute; right: -2px; top: 100%; width: 40px; height: 40px; padding: 0; border-radius: 0 0 10px 10px; border: none; background: #000; color: #fff; font-size: 24px; line-height: 1; cursor: pointer; }
+.masksize { position: absolute; right: -14px; top: 50%; width: 28px; height: 28px; margin-top: -14px; border-radius: 50%; background: #fff; border: 3px solid #000; box-sizing: border-box; cursor: nwse-resize; }
+.maskopts { flex-wrap: wrap; }
+.maskgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 10px; }
+button.maskitem { display: block; text-align: left; padding: 6px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.maskitem span { display: block; font-size: 13px; margin-bottom: 4px; }
+.maskitem canvas { display: block; width: 100%; height: auto; border-top: 1px solid var(--line); }
+.maskitem.bad { border-color: var(--bad); }
+.maskitem.bad span { color: var(--bad); }
 .exkeyrow input[type=range] { width: 100%; }
 .exkeyrow input[type=text] { width: 3.4em; text-align: center; }
 .exspiegel .spbars { display: flex; gap: 10px; align-items: flex-end; height: 100px; padding: 4px 0; }
@@ -3942,16 +3956,165 @@ const EXAM_SCHEMA = {
       properties: { seite: { type: 'integer' }, x: { type: 'number' }, y: { type: 'number' }, w: { type: 'number' }, h: { type: 'number' }, falsch: { type: 'string' }, richtig: { type: 'string' } } } }
   }
 };
-/* Eine Seite als Bild für die KI (gedreht wie angezeigt). */
-async function examImage(name, deg, label) {
+/* Namen abdecken (Wunsch der Lehrkraft, 03.12.2026): Rahmen auf der aufrechten Seite, die nur in der Kopie
+   für die KI schwarz gefüllt werden; der Scan selbst bleibt lesbar. „col.hide“ gilt für alle Arbeiten einer
+   Leistung, die Zelle „<Leistung>:hide“ ersetzt es bei einem einzelnen Schüler. { pg: Seite ab 0, x, y, w, h } */
+function maskOf(tab, sid, col) { const c = getCell(tab, sid, col.id + ':hide'); return (c && c.v) || col.hide || []; }
+function maskPaint(cv, rects) {
+  const ctx = cv.getContext('2d'); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = '#000';
+  rects.forEach(r => ctx.fillRect(Math.floor(r.x * cv.width), Math.floor(r.y * cv.height), Math.ceil(r.w * cv.width), Math.ceil(r.h * cv.height)));
+}
+const pageDeg = (tab, sid, p) => +((getCell(tab, sid, p.key.replace(':d:', ':r:')) || {}).v || 0);
+async function pageCanvas(name, deg, label) {
   const url = await scanBlobUrl(name);
   try {
     const img = new Image();
     await new Promise((res, rej) => { img.onload = res; img.onerror = () => rej(new Error(label + ' konnte nicht gelesen werden.')); img.src = url; });
     const cv = document.createElement('canvas');
     scanDraw(cv, img, deg || 0);
-    return [{ type: 'text', text: label + ':' }, { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: cv.toDataURL('image/jpeg', 0.85).split(',')[1] } }];
+    return cv;
   } finally { URL.revokeObjectURL(url); }
+}
+/* Fenster vor dem Senden: Rahmen ziehen, darunter je Arbeit die Stelle so, wie die KI sie sieht. true = senden. */
+async function maskDialog(cls, tab, col, studs) {
+  const items = studs.map(s => ({ s, pages: scanPages(tab, s.id, col.id) })).filter(x => x.pages.length);
+  if (!items.length) return false;
+  let common = (col.hide || []).map(r => ({ ...r }));
+  const own = new Map();
+  items.forEach(x => { const c = getCell(tab, x.s.id, col.id + ':hide'); if (c) own.set(x.s.id, c.v.map(r => ({ ...r }))); });
+  let cur = 0, pg = 0, part = 0.45, single = own.has(items[0].s.id), page = null, gone = false, seq = 0, dirty = false;
+  const rectsOf = x => own.get(x.s.id) || common;
+  const small = new Map();   // verkleinerte Seiten für die Kontrolle
+  const hint = h('p', { class: 'hint' });
+  const stage = h('canvas', {}), layer = h('div', { class: 'masklayer' }), wrap = h('div', { class: 'maskstage' }, stage, layer);
+  const where = h('span', { class: 'grow' }), grid = h('div', { class: 'maskgrid' }), msg = h('p', { class: 'hint' });
+  const segAll = h('button', { type: 'button', onclick: () => { if (own.delete(items[cur].s.id)) { dirty = true; strips(); } single = false; draw(); } }, 'Alle Arbeiten');
+  const segOne = h('button', { type: 'button', onclick: () => { single = true; draw(); } }, 'Nur diese');
+  const bPart = h('button', { type: 'button', class: 'linkbtn', onclick: () => { part = part === 1 ? 0.45 : 1; draw(); } });
+  const edit = () => {   // Liste, die gerade geändert wird
+    dirty = true;
+    const x = items[cur];
+    if (!single && !own.has(x.s.id)) return common;
+    if (!own.has(x.s.id)) own.set(x.s.id, common.map(r => ({ ...r })));
+    return own.get(x.s.id);
+  };
+  const draw = () => {
+    const x = items[cur];
+    where.textContent = x.s.name + ' · Seite ' + (pg + 1) + ' von ' + x.pages.length;
+    segAll.classList.toggle('active', !single); segOne.classList.toggle('active', single);
+    bPart.textContent = part === 1 ? 'Nur oben zeigen' : 'Ganze Seite zeigen';
+    hint.textContent = common.length || own.size ? 'Schwarz = für die KI verdeckt. Auf dem Gerät bleibt der Name lesbar. Rahmen ziehen, verschieben oder mit × entfernen.'
+      : 'Mit Finger oder Maus einen Rahmen um den Namen ziehen. Nur die KI sieht ihn dann nicht mehr, auf dem Gerät bleibt er lesbar.';
+    if (!page) { stage.width = 900; stage.height = 560; layer.replaceChildren(); return; }
+    stage.width = page.width; stage.height = Math.round(page.height * part);
+    stage.getContext('2d').drawImage(page, 0, 0);
+    layer.replaceChildren(...rectsOf(x).filter(r => r.pg === pg && r.y < part).map(r => {
+      const box = h('div', { class: 'maskbox' }, h('button', { type: 'button', class: 'maskdel', title: 'Rahmen entfernen', 'aria-label': 'Rahmen entfernen',
+        onclick: () => { const i = rectsOf(x).indexOf(r), L = edit(); L.splice(i, 1); draw(); strips(); } }, '×'), h('span', { class: 'masksize' }));
+      box.rect = r; place(box, r); return box;
+    }));
+  };
+  const place = (box, r) => Object.assign(box.style, { left: r.x * 100 + '%', top: r.y / part * 100 + '%', width: r.w * 100 + '%', height: r.h / part * 100 + '%' });
+  const load = async () => {
+    const x = items[cur], my = ++seq; page = null; draw(); msg.textContent = 'Seite wird geladen …';
+    try { const cv = await pageCanvas(x.pages[pg].name, pageDeg(tab, x.s.id, x.pages[pg]), 'Die Seite'); if (my !== seq || gone) return; page = cv; msg.textContent = ''; draw(); }
+    catch (e) { if (my === seq) msg.textContent = e.message; }
+  };
+  const go = (i, p) => { if (i !== cur) single = own.has(items[i].s.id) || (i > 0 && common.length > 0); cur = i; pg = p; load(); };
+  const step = d => {
+    let i = cur, p = pg + d;
+    if (p < 0) { i--; if (i < 0) return; p = items[i].pages.length - 1; } else if (p >= items[i].pages.length) { i++; p = 0; if (i >= items.length) return; }
+    go(i, p);
+  };
+  // Ziehen: auf freier Fläche neuer Rahmen, auf einem Rahmen verschieben, an der Ecke Größe ändern
+  let drag = null;
+  const at = e => { const b = layer.getBoundingClientRect(), c = v => Math.max(0, Math.min(1, v)); return { x: c((e.clientX - b.left) / b.width), y: c((e.clientY - b.top) / b.height) * part }; };
+  layer.addEventListener('pointerdown', e => {
+    if (!page || drag || e.target.closest('.maskdel')) return;
+    e.preventDefault();
+    const p = at(e), b = e.target.closest('.maskbox');
+    if (b) {
+      const i = rectsOf(items[cur]).indexOf(b.rect), r = edit()[i]; b.rect = r;
+      drag = { id: e.pointerId, box: b, r, kind: e.target.closest('.masksize') ? 'size' : 'move', p, o: { ...r } };
+    } else {
+      const r = { pg, x: p.x, y: p.y, w: 0, h: 0 }, box = h('div', { class: 'maskbox' });
+      layer.append(box); place(box, r); drag = { id: e.pointerId, box, r, kind: 'new', p, o: { ...r } };
+    }
+    layer.setPointerCapture(e.pointerId);
+  });
+  layer.addEventListener('pointermove', e => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const p = at(e), { r, o } = drag, dx = p.x - drag.p.x, dy = p.y - drag.p.y;
+    if (drag.kind === 'new') Object.assign(r, { x: Math.min(p.x, o.x), y: Math.min(p.y, o.y), w: Math.abs(dx), h: Math.abs(dy) });
+    else if (drag.kind === 'move') Object.assign(r, { x: Math.max(0, Math.min(1 - o.w, o.x + dx)), y: Math.max(0, Math.min(1 - o.h, o.y + dy)) });
+    else Object.assign(r, { w: Math.max(0.03, Math.min(1 - o.x, o.w + dx)), h: Math.max(0.012, Math.min(1 - o.y, o.h + dy)) });
+    place(drag.box, r);
+  });
+  const drop = e => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const d = drag; drag = null;
+    if (d.kind === 'new') { if (e.type === 'pointerup' && d.r.w > 0.02 && d.r.h > 0.006) edit().push(d.r); }
+    draw(); strips();
+  };
+  layer.addEventListener('pointerup', drop); layer.addEventListener('pointercancel', drop);
+  // Kontrolle: je Arbeit der Streifen rund um die Rahmen, genau so abgedeckt wie in der Kopie für die KI
+  const strips = () => {
+    grid.replaceChildren(...items.map((x, i) => {
+      const R = rectsOf(x), pgs = [...new Set(R.map(r => r.pg))].filter(p => p < x.pages.length).sort((a, b) => a - b), bad = !pgs.length;
+      return h('button', { type: 'button', class: 'maskitem' + (bad ? ' bad' : ''), onclick: () => { go(i, pgs[0] || 0); wrap.scrollIntoView({ block: 'center' }); } },
+        h('span', {}, x.s.name + (bad ? ' – nichts verdeckt' : '')),
+        (bad ? [0] : pgs).map(p => {
+          const src = small.get(x.pages[p].name), cv = h('canvas', {});
+          if (!src) { need(x, p); cv.width = 500; cv.height = 70; return cv; }
+          const rs = R.filter(r => r.pg === p), full = document.createElement('canvas');
+          full.width = src.width; full.height = src.height; full.getContext('2d').drawImage(src, 0, 0); maskPaint(full, rs);
+          const y0 = bad ? 0 : Math.max(0, Math.min(...rs.map(r => r.y)) - 0.03), y1 = bad ? 0.14 : Math.min(1, Math.max(...rs.map(r => r.y + r.h)) + 0.03);
+          cv.width = src.width; cv.height = Math.max(20, Math.round((y1 - y0) * src.height));
+          cv.getContext('2d').drawImage(full, 0, -Math.round(y0 * src.height));
+          return cv;
+        }));
+    }));
+  };
+  const queue = []; let run = false, again = 0;
+  const need = (x, p) => { const pp = x.pages[p]; if (small.has(pp.name) || queue.some(q => q.pp === pp)) return; queue.push({ x, pp }); work(); };
+  const work = async () => {
+    if (run) return; run = true;
+    while (queue.length && !gone) {
+      const q = queue[0];
+      try {
+        const cv = await pageCanvas(q.pp.name, pageDeg(tab, q.x.s.id, q.pp), 'Seite'), sm = document.createElement('canvas');
+        sm.width = 500; sm.height = Math.round(cv.height / cv.width * 500); sm.getContext('2d').drawImage(cv, 0, 0, sm.width, sm.height);
+        small.set(q.pp.name, sm);
+      } catch (e) { const sm = document.createElement('canvas'); sm.width = 500; sm.height = 700; const c = sm.getContext('2d'); c.font = '22px sans-serif'; c.fillText('Seite nicht geladen', 12, 40); small.set(q.pp.name, sm); }
+      queue.shift(); clearTimeout(again); again = setTimeout(() => { if (!gone && !drag) strips(); }, queue.length ? 250 : 0);
+    }
+    run = false;
+  };
+  const body = h('div', {}, hint, h('div', { class: 'exrow' }, h('button', { type: 'button', class: 'iconbtn', 'aria-label': 'Vorige Seite', onclick: () => step(-1) }, '‹'), where,
+      h('button', { type: 'button', class: 'iconbtn', 'aria-label': 'Nächste Seite', onclick: () => step(1) }, '›')),
+    wrap, msg, h('div', { class: 'exrow maskopts' }, h('span', {}, 'Rahmen gilt für'), h('div', { class: 'seg' }, segAll, segOne), bPart),
+    h('h3', { class: 'sec low' }, 'So sieht es die KI'), grid);
+  const p = dlg('Namen abdecken', body, [{ label: 'Abbrechen', value: null }, { label: 'Weiter zur KI', primary: true, fn: async () => {
+    const open = items.filter(x => !rectsOf(x).some(r => r.pg < x.pages.length));
+    if (open.length && !confirm((open.length === items.length ? 'Es ist noch kein Name abgedeckt.' : 'Bei ' + open.length + ' Arbeiten ist nichts abgedeckt.') + ' Trotzdem an die KI senden?')) return KEEP;
+    return 'ok';
+  } }]);
+  const dl = body.closest('dialog'); if (dl) dl.classList.add('maskdlg');
+  load(); strips();
+  const r = await p; gone = true;
+  if (r !== 'ok') return false;
+  if (dirty) {
+    col.hide = common; col.m = nowIso();
+    items.forEach(x => setCell(tab, x.s.id, col.id + ':hide', own.get(x.s.id) || null));
+    save();
+  }
+  return true;
+}
+/* Eine Seite als Bild für die KI (gedreht wie angezeigt, Namen abgedeckt). */
+async function examImage(name, deg, label, rects) {
+  const cv = await pageCanvas(name, deg, label);
+  maskPaint(cv, rects || []);
+  return [{ type: 'text', text: label + ':' }, { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: cv.toDataURL('image/jpeg', 0.85).split(',')[1] } }];
 }
 async function examCall(system, schema, content, key) {
   const msg = await kiPost({ model: 'claude-opus-5-5', max_tokens: 16000, fallbacks: 'default', system,
@@ -3967,10 +4130,10 @@ async function examAskKI(cls, tab, st, col, pages, key) {
     '\n\nErwartungshorizont:\n' + ex.tasks.map((t, i) => 'A' + (i + 1) + ' „' + t.name + '“ (höchstens ' + fmtP(t.max) + ' Punkte' +
       (LVs ? '; je Stufe ' + LVs.map((l, li) => fmtP(examTaskMax(ex, t, li))).join(' / ') : '') + '):\n' + (t.exp || '(keine Angabe, siehe Musterlösung)')).join('\n\n') +
     (sol.length ? '\n\nZuerst ' + sol.length + ' Seite(n) Musterlösung mit Erwartungen der Lehrkraft, danach die Schülerarbeit.' : '') +
-    '\n\nDie Schülerarbeit hat ' + pages.length + ' Seiten in dieser Reihenfolge.' }];
+    '\n\nDie Schülerarbeit hat ' + pages.length + ' Seiten in dieser Reihenfolge. Schwarze Felder verdecken nur den Namen und gehören nicht zur Arbeit.' }];
   for (let i = 0; i < sol.length; i++) content.push(...await examImage(sol[i].name, sol[i].r, 'Musterlösung Seite ' + (i + 1)));
   for (let i = 0; i < pages.length; i++)
-    content.push(...await examImage(pages[i].name, +((getCell(tab, st.id, pages[i].key.replace(':d:', ':r:')) || {}).v || 0), 'Schülerarbeit Seite ' + (i + 1)));
+    content.push(...await examImage(pages[i].name, pageDeg(tab, st.id, pages[i]), 'Schülerarbeit Seite ' + (i + 1), maskOf(tab, st.id, col).filter(r => r.pg === i)));
   return examFromKI(ex, pages, await examCall(EXAM_SYSTEM, EXAM_SCHEMA, content, key));
 }
 /* Aus der abgelegten Musterlösung die Aufgaben mit Punkten und Erwartungen herauslesen (nur Vorschlag). */
@@ -4177,6 +4340,7 @@ function examDialog(cls, tab, st, col) {
     else if (!key) kiMsg.textContent = IS_KOLLEGEN ? 'Noch kein Vorschlag. Für die KI in den Einstellungen (Lasche rechts) den „KI-Zugangscode“ eintragen.' : 'Noch kein Vorschlag. Korrigieren lassen: Arbeiten in den OneDrive-Ordner „Klausuren“ legen und Claude am Laptop Bescheid geben, danach oben „Korrekturen holen“.';
   };
   const runKi = async () => {
+    if (!await maskDialog(cls, tab, col, [st])) return;
     kiMsg.dataset.busy = '1'; kiMsg.textContent = 'Die KI liest die Arbeit … (dauert etwa eine Minute)';
     kiBox.querySelectorAll('button').forEach(b => { b.disabled = true; });
     try {
@@ -5295,7 +5459,7 @@ async function mkDialog(tab, col) {
    korrigiert und legt die Vorschläge in den Eingang. Seiten, die noch auf diesem Gerät warten,
    werden vorher hochgeladen. */
 const ORDERS = 'https://graph.microsoft.com/v1.0/me/drive/special/approot:/' + ('Korrektur-Auftraege' + SFX) + '/';
-async function orderCorrection(cls, tab, col) {
+async function orderCorrection(cls, tab, col, progress) {
   const studs = cls.students.map((s, i) => ({ s, kz: 'S' + (i + 1), pages: scanPages(tab, s.id, col.id) })).filter(x => x.pages.length);
   if (!studs.length) throw new Error('Noch keine Arbeit gescannt.');
   const names = new Set(studs.flatMap(x => x.pages.map(p => p.name)).concat(((col.exam && col.exam.sol) || []).map(s => s.name)));
@@ -5305,13 +5469,25 @@ async function orderCorrection(cls, tab, col) {
     if (i === 4) throw new Error(wait.length + ' Seiten sind noch nicht in der OneDrive. Bitte mit Internet kurz warten und noch einmal.');
     await scanSync(); await new Promise(r => setTimeout(r, 2500));
   }
+  // Claude bekommt nur Kopien mit abgedecktem Namen (S1-1.jpg …) und Kürzel statt Namen.
+  const token = await getToken(), dir = 'Korrektur-Seiten' + SFX + '/' + col.id, all = studs.reduce((n, x) => n + x.pages.length, 0);
+  let done = 0;
+  for (const x of studs) for (let i = 0; i < x.pages.length; i++) {
+    if (progress) progress('Seite ' + (++done) + ' von ' + all + ' wird vorbereitet …');
+    const cv = await pageCanvas(x.pages[i].name, pageDeg(tab, x.s.id, x.pages[i]), x.kz + ' Seite ' + (i + 1));
+    maskPaint(cv, maskOf(tab, x.s.id, col).filter(r => r.pg === i));
+    const blob = await new Promise(res => cv.toBlob(res, 'image/jpeg', 0.8));
+    const r = await fetch('https://graph.microsoft.com/v1.0/me/drive/special/approot:/' + dir + '/' + x.kz + '-' + (i + 1) + '.jpg:/content',
+      { method: 'PUT', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'image/jpeg' }, body: blob });
+    if (!r.ok) throw await httpError(r);
+  }
   const ex = col.exam || {};
   const order = {
-    version: 1, at: nowIso(),
+    version: 2, at: nowIso(), abgedeckt: true, seitenordner: dir,
     klasse: { id: cls.id, name: cls.name }, fach: { id: tab.id, name: tab.name }, leistung: { id: col.id, name: col.name },
-    exam: { text: ex.text || '', tasks: ex.tasks || [], stufen: examLevels(ex) || undefined, musterloesung: (ex.sol || []).map(s => ({ datei: s.name, drehung: s.r || 0 })) },
-    schueler: studs.map(x => ({ id: x.s.id, name: x.s.name, kuerzel: x.kz,
-      seiten: x.pages.map(p => ({ datei: p.name, drehung: +((getCell(tab, x.s.id, p.key.replace(':d:', ':r:')) || {}).v || 0) })) }))
+    exam: { text: ex.text || '', tasks: ex.tasks || [], stufen: examLevels(ex) || undefined, schluessel: ex.key || EXAM_KEY, musterloesung: (ex.sol || []).map(s => ({ datei: s.name, drehung: s.r || 0 })) },
+    schueler: studs.map(x => ({ id: x.s.id, kuerzel: x.kz,
+      seiten: x.pages.map((p, i) => ({ datei: x.kz + '-' + (i + 1) + '.jpg', drehung: 0, original: p.name })) }))
   };
   const r = await fetch(ORDERS + encodeURIComponent(col.id) + '.json:/content', { method: 'PUT',
     headers: { Authorization: 'Bearer ' + await getToken(), 'Content-Type': 'application/json' }, body: JSON.stringify(order, null, 1) });
@@ -5340,6 +5516,7 @@ async function kiBatch(cls, tab) {
       };
       btn.addEventListener('click', async () => {
         const list = open(); if (!list.length) return;
+        if (!await maskDialog(cls, tab, col, list)) return;
         busy = true; btn.disabled = true;
         let ok = 0; const bad = [];
         for (let i = 0; i < list.length; i++) {
@@ -5382,8 +5559,9 @@ async function fetchCorrections(cls, tab) {
     const st = h('span', { class: 'hint' }, n + ' von ' + cls.students.length + ' Arbeiten gescannt' + (col.ordered ? ' · angestoßen ' + fmtTs(col.ordered) : ''));
     const btn = h('button', { type: 'button', class: 'primary', disabled: !n || !col.exam }, 'Anstoßen');
     btn.addEventListener('click', async () => {
+      if (!await maskDialog(cls, tab, col, cls.students)) return;
       btn.disabled = true; st.textContent = 'Wird übergeben …';
-      try { const k = await orderCorrection(cls, tab, col); st.textContent = k + ' Arbeiten übergeben. Claude korrigiert am Laptop; danach hier unten „Holen“.'; btn.textContent = '✓'; }
+      try { const k = await orderCorrection(cls, tab, col, t => { st.textContent = t; }); st.textContent = k + ' Arbeiten übergeben. Claude korrigiert am Laptop; danach hier unten „Holen“.'; btn.textContent = '✓'; }
       catch (e) { st.textContent = e.message; btn.disabled = false; }
     });
     return h('div', { class: 'exrow inboxrow' }, h('span', { class: 'grow' }, h('b', {}, col.name), h('br'), col.exam ? st : h('span', { class: 'hint' }, 'Zuerst in der Leistung „Leistung korrigieren“ einschalten und die Musterlösung ablegen.')), btn);
