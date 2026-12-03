@@ -246,6 +246,7 @@ button.maskitem { display: block; text-align: left; padding: 6px; border: 1px so
 .kib.wait i { background: #b98a2f; }
 @media (max-width: 480px) { .kibar:has(> .iconbtn) { flex-wrap: wrap; justify-content: flex-end; gap: 8px 12px; } .kibar:has(> .iconbtn) .kim { flex: 1 0 100%; } }
 body.haskibar { padding-bottom: 130px; }
+.introhand { display: block; width: 100%; height: auto; background: #fff; border: 1px solid var(--line); border-radius: 10px; }
 .maskitem.bad { border-color: var(--bad); }
 .maskitem.bad span { color: var(--bad); }
 .exkeyrow input[type=range] { width: 100%; }
@@ -1527,6 +1528,19 @@ async function intro() {
       return { t: 'KI freischalten', el: [h('p', {}, 'Mit dem Code aus der Einladung kann die KI Klausuren vorkorrigieren, Überprüfungen erstellen und Noten aus freien Sätzen eintragen. Sie macht nur Vorschläge, du entscheidest.'), field('KI-Zugangscode', kc)],
         save: () => { const v = kc.value.trim(); if (v !== (kiConf().key || '')) { try { localStorage.setItem(KI_KEY, JSON.stringify(Object.assign({}, kiConf(), { on: !!v, key: v }))); } catch (e) {} } } };
     } : null,
+    () => {   // Eigene Schrift ist freiwillig; fehlende Zeichen setzt handText in einer Ersatzschrift.
+      const cv = h('canvas', { class: 'introhand', width: 640, height: 130, role: 'img', 'aria-label': 'Beispiel: 17 von 20 Punkten, Note 2+' }), own = h('p', { class: 'hint' });
+      const btn = h('button', { type: 'button', onclick: async () => { await handDialog(); draw(); } });
+      const draw = () => {
+        const ctx = cv.getContext('2d'), has = Object.keys((S.settings.hand || {}).g || {}).length;
+        ctx.clearRect(0, 0, cv.width, cv.height); handText(ctx, '17/20 P.  Note 2+', 30, 88, 84, 3);
+        own.textContent = has ? 'So sieht deine Schrift aus. Zeichen, die noch fehlen, erscheinen in der Standardschrift.' : 'Ohne eigene Schrift sieht es so aus: Das Notenbuch nimmt eine Standardschrift.';
+        btn.textContent = has ? 'Meine Schrift ändern' : 'Jetzt schreiben';
+      };
+      draw();
+      return { t: 'Deine Handschrift', el: [h('p', {}, 'Punkte, Noten und Berichtigungen können in deiner eigenen Handschrift auf den korrigierten Arbeiten stehen. Dafür schreibst du die Zeichen einmal mit Stift oder Finger.'),
+        cv, own, h('p', {}, btn), h('p', { class: 'hint' }, 'Geht auch später: Lasche rechts, „Meine Handschrift“.')] };
+    },
     () => ({ t: 'Abgleich mit OneDrive', el: auth ? [h('p', {}, 'Der Abgleich ist schon eingerichtet. Deine Daten liegen auf deinen Geräten und in deinem eigenen OneDrive.')] : [
       h('p', {}, 'Mit deinem Microsoft-Konto gleicht das Notenbuch iPhone, iPad und Laptop ab und sichert alles in deinem eigenen OneDrive. Ein kostenloses Konto (z. B. über outlook.com) genügt.'),
       h('p', {}, h('button', { type: 'button', onclick: () => { try { localStorage.setItem(TOUR_KEY, '1'); } catch (e) {} login(false); } }, 'Jetzt anmelden')),
@@ -1563,7 +1577,7 @@ async function tour() {
     ['button[aria-label="Neue Leistung"]', 'Neue Leistung', 'Eine Klassenarbeit, ein Test oder eine mündliche Note. Unter „Leistung bearbeiten“ geht es zu Scans, Korrektur und „Überprüfung erstellen“.'],
     ['button[aria-label^="Schnelleingabe"]', 'Schnelleingabe', 'Noten tippen oder diktieren, z. B. „Lena 2, Tom 3+“. Mit KI versteht sie auch freiere Sätze.'],
     ['button[aria-label^="Klausuren von der KI"], button[aria-label^="Korrektur anstoßen"]', 'Korrektur', 'Gescannte Arbeiten von der KI vorkorrigieren lassen und Vorschläge übernehmen. Eingetragen wird nur, was du bestätigst.'],
-    ['#drawerTab', 'Einstellungen', 'Hier sind Abgleich, Sicherung, Meine Schule, KI und dieser Rundgang.'],
+    ['#drawerTab', 'Einstellungen', 'Hier sind Abgleich, Sicherung, Meine Schule, Meine Handschrift, KI und dieser Rundgang.'],
     ['#fbTab', 'Rückmeldung', 'Fehler, Wünsche, Lob – über die Sprechblase kommt alles direkt an.']
   ];
   const seen = el => el && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden';
