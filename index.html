@@ -175,6 +175,7 @@ button.chip { border-radius: 999px; background: var(--soft); border-color: var(-
 .bar label { display: flex; align-items: center; gap: 6px; font-size: 14px; color: var(--muted); }
 .hint { color: var(--muted); font-size: 14px; }
 .intro > p { margin: 0 0 14px; }
+.intro .teilen svg { vertical-align: -5px; }
 .introstep { display: flex; gap: 12px; align-items: flex-start; margin: 0 0 14px; }
 .introstep p { margin: 2px 0 0; font-size: 15px; line-height: 1.4; }
 .introno { flex: 0 0 28px; height: 28px; border-radius: 50%; background: var(--accent); color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; }
@@ -358,6 +359,7 @@ dialog.dlg.handdlg { width: min(900px, calc(100vw - 16px)); max-height: calc(100
 }
 /* Bildschirmtastatur offen (iPhone/iPad): Fenster in den sichtbaren Bereich über der Tastatur rücken */
 html.kb dialog.dlg { inset: var(--vvt, 0px) 0 auto 0; margin: 8px auto 0; max-height: calc(var(--vvh, 100vh) - 16px); overflow: auto; }
+dialog.dlg:focus { outline: none; }   /* Safari zeichnet sonst einen blauen Rand ums ganze Fenster */
 dialog.dlg::backdrop { background: rgba(30, 25, 15, .45); }
 dialog.dlg .dlg-head { display: flex; align-items: center; gap: 10px; margin: -6px -6px 16px; }
 dialog.dlg .dlg-head h2 { flex: 1; margin: 0; font-size: 17px; text-align: center; overflow-wrap: anywhere; }
@@ -367,6 +369,7 @@ dialog.dlg .field { display: block; margin-bottom: 12px; }
 dialog.dlg .field > span { display: block; font-size: 13px; color: var(--muted); margin-bottom: 4px; }
 dialog.dlg textarea { min-height: 180px; resize: vertical; }
 .dlg-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-start; margin-top: 18px; }
+.dlg-actions.fill button { flex: 1 1 auto; margin: 0; }   /* nebeneinander oder, wenn es eng wird, gleich breit untereinander */
 .dlg-actions.stack { flex-direction: column; align-items: stretch; }
 .dlg-actions.stack button { text-align: left; padding: 11px 14px; }
 .tablewrap { position: relative; margin-top: 14px; }
@@ -805,7 +808,7 @@ function dlg(title, content, actions) {
     const form = h('form', { onsubmit: e => { e.preventDefault(); if (primary) run(primary); } },
       h('div', { class: 'dlg-head' }, x, h('h2', {}, title), fb, ok), content,
       actions.heading ? h('h3', { class: 'sec low' }, actions.heading) : null,
-      extras.length ? h('div', { class: 'dlg-actions' + (actions.stack ? ' stack' : '') }, extras.map(a =>
+      extras.length ? h('div', { class: 'dlg-actions' + (actions.stack ? ' stack' : '') + (actions.fill ? ' fill' : '') }, extras.map(a =>
         h('button', { type: a.primary ? 'submit' : 'button', class: a.cls || (a.primary ? 'primary' : ''), onclick: a.primary ? null : () => run(a) }, a.label))) : null);
     d.append(form);
     d.addEventListener('cancel', e => { e.preventDefault(); close(cancelVal); });
@@ -1248,6 +1251,7 @@ const ICONS = {
 };
 const svgIcon = (inner, size) => '<svg viewBox="0 0 24 24" width="' + (size || 20) + '" height="' + (size || 20) + '" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + inner + '</svg>';
 ICONS.backup = '<path d="M10 5H9a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-1"/><path d="M7 9H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-3"/><line x1="13.5" y1="2" x2="13.5" y2="11.5"/><polyline points="10.5 8.5 13.5 11.5 16.5 8.5"/>';
+ICONS.share = '<path d="M8 9H6.5A1.5 1.5 0 0 0 5 10.5v9A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5v-9A1.5 1.5 0 0 0 17.5 9H16"/><polyline points="8.5 5.5 12 2 15.5 5.5"/><line x1="12" y1="2" x2="12" y2="14.5"/>';
 ICONS.rotl = '<polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/>';
 ICONS.rotr = '<polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>';
 ICONS.voice ='<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><line x1="12" y1="18" x2="12" y2="22"/>';
@@ -1468,7 +1472,10 @@ function homeHint() {
   const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
   if (installed) return 'Erledigt: Das Notenbuch liegt schon auf dem Home-Bildschirm.';
   const ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
-  if (ios) return 'In Safari auf das Teilen-Symbol tippen (Quadrat mit Pfeil nach oben), dann „Zum Home-Bildschirm“. Danach das Notenbuch immer über das neue Symbol öffnen.';
+  if (ios) {
+    const teilen = h('span', { class: 'teilen' }); teilen.innerHTML = svgIcon(ICONS.share, 24);
+    return ['In Safari auf das Teilen-Symbol ', teilen, ' tippen (falls es fehlt, zuerst auf •••), dann „Zum Home-Bildschirm“. Danach das Notenbuch immer über das neue Symbol öffnen.'];
+  }
   if (/Android/.test(ua)) return 'In Chrome oben rechts auf ⋮ tippen, dann „Zum Startbildschirm hinzufügen“ oder „App installieren“.';
   return (/Macintosh/.test(ua) ? 'Cmd + D' : 'Strg + D') + ' drücken und als Ordner die Favoritenleiste wählen (in Chrome heißt sie Lesezeichenleiste). Dann ist das Notenbuch immer oben im Browser mit einem Klick offen.';
 }
@@ -1520,12 +1527,12 @@ async function intro() {
         save: () => { if (JSON.stringify(sf.read()) !== old) saveSchule(sf.read()); } };
     },
     // Handy und iPad: Home-Bildschirm, Laptop: Favoritenleiste
-    () => ({ t: mobil ? 'Auf den Home-Bildschirm' : 'In die Favoritenleiste', el: [h('p', {}, homeHint()),
+    () => ({ t: mobil ? 'Auf den Home-Bildschirm' : 'In die Favoritenleiste', el: [h('p', {}, ...[].concat(homeHint())),
       h('p', { class: 'hint' }, mobil ? 'Vom Home-Bildschirm aus startet das Notenbuch wie eine App, und der Browser löscht die Daten nicht nach längerer Pause.'
         : 'Auf iPad und Handy legst du es stattdessen auf den Home-Bildschirm. Wie das geht, steht dort an dieser Stelle.')] }),
     IS_KOLLEGEN ? () => {
       const kc = h('input', { type: 'text', value: kiConf().key || '', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' });
-      return { t: 'KI freischalten', el: [h('p', {}, 'Mit dem Code aus der Einladung kann die KI Klausuren vorkorrigieren, Überprüfungen erstellen und Noten aus freien Sätzen eintragen. Sie macht nur Vorschläge, du entscheidest.'), field('KI-Zugangscode', kc)],
+      return { t: 'KI freischalten', el: [h('p', {}, 'Mit einer KI können Überprüfungen vorbereitet und korrigiert sowie Noten aus freien Sätzen eingetragen werden. Sie macht nur Vorschläge, du entscheidest. Der Code ist in deiner Einladung enthalten.'), field('KI-Zugangscode', kc)],
         save: () => { const v = kc.value.trim(); if (v !== (kiConf().key || '')) { try { localStorage.setItem(KI_KEY, JSON.stringify(Object.assign({}, kiConf(), { on: !!v, key: v }))); } catch (e) {} } } };
     } : null,
     () => {   // Eigene Schrift ist freiwillig; fehlende Zeichen setzt handText in einer Ersatzschrift.
@@ -1542,7 +1549,7 @@ async function intro() {
         cv, own, h('p', {}, btn), h('p', { class: 'hint' }, 'Geht auch später: Lasche rechts, „Meine Handschrift“.')] };
     },
     () => ({ t: 'Abgleich mit OneDrive', el: auth ? [h('p', {}, 'Der Abgleich ist schon eingerichtet. Deine Daten liegen auf deinen Geräten und in deinem eigenen OneDrive.')] : [
-      h('p', {}, 'Mit deinem Microsoft-Konto gleicht das Notenbuch iPhone, iPad und Laptop ab und sichert alles in deinem eigenen OneDrive. Ein kostenloses Konto (z. B. über outlook.com) genügt.'),
+      h('p', {}, 'Mit deinem Microsoft-Konto gleicht das Notenbuch dein Handy, Tablet und Laptop ab. Es sichert alles in deinem eigenen OneDrive. Ein kostenloses Konto (outlook.com) genügt.'),
       h('p', {}, h('button', { type: 'button', onclick: () => { try { localStorage.setItem(TOUR_KEY, '1'); } catch (e) {} login(false); } }, 'Jetzt anmelden')),
       h('p', { class: 'hint' }, 'Geht auch später: Lasche rechts, „Automatischer Abgleich“.')] })
   ].filter(Boolean);
@@ -1562,7 +1569,7 @@ async function tour() {
   try { localStorage.removeItem(TOUR_KEY); } catch (e) {}
   if (!S.classes.length) {
     const r = await dlg('Rundgang', h('p', {}, 'Für den Rundgang eine Beispielklasse laden? Sie lässt sich danach wieder löschen.'),
-      [{ label: 'Ohne Beispielklasse', value: 'nein' }, { label: 'Beispielklasse laden', primary: true, button: true, cls: 'primary right', value: 'ja' }]);
+      Object.assign([{ label: 'Ohne Beispielklasse', value: 'nein' }, { label: 'Beispielklasse laden', primary: true, button: true, value: 'ja' }], { fill: true }));
     if (r === null) return;
     if (r === 'ja') await loadDemo();
   }
