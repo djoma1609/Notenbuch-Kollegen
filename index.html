@@ -5,9 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="Notenbuch">
+<meta name="apple-mobile-web-app-title" content="Pultbuch">
 <meta name="theme-color" content="#ffffff">
-<title>Lehrerkalender – Notenbuch</title>
+<title>Pultbuch</title>
 <style>
 :root {
   color-scheme: light;
@@ -563,7 +563,7 @@ canvas.handprev { width: 100%; max-width: 640px; height: auto; border: 1px solid
 </svg>
 <div id="season" aria-hidden="true"></div>
 <header class="top">
-  <h1>Notenbuch</h1>
+  <h1>Pultbuch</h1>
   <div id="greet" role="button" tabindex="0" title="Antippen, um den Namen zu ändern"></div>
   <div id="advent" aria-live="off"></div>
   <span id="status"></span>
@@ -1470,14 +1470,14 @@ const INTRO_KEY = 'lehrerkalender' + ENV + '.intro2';
 function homeHint() {
   const ua = navigator.userAgent;
   const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
-  if (installed) return 'Erledigt: Das Notenbuch liegt schon auf dem Home-Bildschirm.';
+  if (installed) return 'Erledigt: Das Pultbuch liegt schon auf dem Home-Bildschirm.';
   const ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
   if (ios) {
     const teilen = h('span', { class: 'teilen' }); teilen.innerHTML = svgIcon(ICONS.share, 24);
-    return ['In Safari auf das Teilen-Symbol ', teilen, ' tippen (falls es fehlt, zuerst auf •••), dann „Zum Home-Bildschirm“. Danach das Notenbuch immer über das neue Symbol öffnen.'];
+    return ['In Safari auf das Teilen-Symbol ', teilen, ' tippen (falls es fehlt, zuerst auf •••), dann „Zum Home-Bildschirm“. Danach das Pultbuch immer über das neue Symbol öffnen.'];
   }
   if (/Android/.test(ua)) return 'In Chrome oben rechts auf ⋮ tippen, dann „Zum Startbildschirm hinzufügen“ oder „App installieren“.';
-  return (/Macintosh/.test(ua) ? 'Cmd + D' : 'Strg + D') + ' drücken und als Ordner die Favoritenleiste wählen (in Chrome heißt sie Lesezeichenleiste). Dann ist das Notenbuch immer oben im Browser mit einem Klick offen.';
+  return (/Macintosh/.test(ua) ? 'Cmd + D' : 'Strg + D') + ' drücken und als Ordner die Favoritenleiste wählen (in Chrome heißt sie Lesezeichenleiste). Dann ist das Pultbuch immer oben im Browser mit einem Klick offen.';
 }
 /* ---------- Einrichtung (Assistent) und Rundgang ----------
    Beim ersten Öffnen (Test- und Kollegen-Seite) führt ein Assistent Schritt für Schritt durch die Angaben:
@@ -1513,7 +1513,7 @@ async function intro() {
   // Jeder Schritt liefert { t: Überschrift, el: Inhalt, save?: Eingaben übernehmen }
   const steps = [
     () => ({ t: 'Willkommen', el: [
-      h('p', {}, IS_KOLLEGEN ? 'Schön, dass du das Notenbuch testest! In ein paar Schritten ist es eingerichtet.' : 'In ein paar Schritten ist das Notenbuch eingerichtet.'),
+      h('p', {}, IS_KOLLEGEN ? 'Schön, dass du das Pultbuch testest! In ein paar Schritten ist es eingerichtet.' : 'In ein paar Schritten ist das Pultbuch eingerichtet.'),
       h('p', {}, 'Felder kannst du leer lassen und später in den Einstellungen ergänzen.'),
       IS_KOLLEGEN ? h('p', { class: 'hint' }, 'Bitte führe deine Noten während des Tests zur Sicherheit auch wie gewohnt weiter.') : null] }),
     () => {
@@ -1528,7 +1528,7 @@ async function intro() {
     },
     // Handy und iPad: Home-Bildschirm, Laptop: Favoritenleiste
     () => ({ t: mobil ? 'Auf den Home-Bildschirm' : 'In die Favoritenleiste', el: [h('p', {}, ...[].concat(homeHint())),
-      h('p', { class: 'hint' }, mobil ? 'Vom Home-Bildschirm aus startet das Notenbuch wie eine App, und der Browser löscht die Daten nicht nach längerer Pause.'
+      h('p', { class: 'hint' }, mobil ? 'Vom Home-Bildschirm aus startet das Pultbuch wie eine App, und der Browser löscht die Daten nicht nach längerer Pause.'
         : 'Auf iPad und Handy legst du es stattdessen auf den Home-Bildschirm. Wie das geht, steht dort an dieser Stelle.')] }),
     IS_KOLLEGEN ? () => {
       const kc = h('input', { type: 'text', value: kiConf().key || '', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' });
@@ -1541,7 +1541,7 @@ async function intro() {
       const draw = () => {
         const ctx = cv.getContext('2d'), has = Object.keys((S.settings.hand || {}).g || {}).length;
         ctx.clearRect(0, 0, cv.width, cv.height); handText(ctx, '17/20 P.  Note 2+', 30, 88, 84, 3);
-        own.textContent = has ? 'So sieht deine Schrift aus. Zeichen, die noch fehlen, erscheinen in der Standardschrift.' : 'Ohne eigene Schrift sieht es so aus: Das Notenbuch nimmt eine Standardschrift.';
+        own.textContent = has ? 'So sieht deine Schrift aus. Zeichen, die noch fehlen, erscheinen in der Standardschrift.' : 'Ohne eigene Schrift sieht es so aus: Das Pultbuch nimmt eine Standardschrift.';
         btn.textContent = has ? 'Meine Schrift ändern' : 'Jetzt schreiben';
       };
       draw();
@@ -1549,7 +1549,7 @@ async function intro() {
         cv, own, h('p', {}, btn), h('p', { class: 'hint' }, 'Geht auch später: Lasche rechts, „Meine Handschrift“.')] };
     },
     () => ({ t: 'Abgleich mit OneDrive', el: auth ? [h('p', {}, 'Der Abgleich ist schon eingerichtet. Deine Daten liegen auf deinen Geräten und in deinem eigenen OneDrive.')] : [
-      h('p', {}, 'Mit deinem Microsoft-Konto gleicht das Notenbuch dein Handy, Tablet und Laptop ab. Es sichert alles in deinem eigenen OneDrive. Ein kostenloses Konto (outlook.com) genügt.'),
+      h('p', {}, 'Mit deinem Microsoft-Konto gleicht das Pultbuch dein Handy, Tablet und Laptop ab. Es sichert alles in deinem eigenen OneDrive. Ein kostenloses Konto (outlook.com) genügt.'),
       h('p', {}, h('button', { type: 'button', onclick: () => { try { localStorage.setItem(TOUR_KEY, '1'); } catch (e) {} login(false); } }, 'Jetzt anmelden')),
       h('p', { class: 'hint' }, 'Geht auch später: Lasche rechts, „Automatischer Abgleich“.')] })
   ].filter(Boolean);
@@ -1577,7 +1577,7 @@ async function tour() {
   const cls = curClass() || S.classes[0];
   if (cls) { S.ui.classId = cls.id; const g = cls.tabs.find(t => t.type === 'grades'); if (g) S.ui.tabId = g.id; toggleDrawer(false); render(); }
   const STEPS = [
-    ['#greet', 'Begrüßung', 'Hier begrüßt dich das Notenbuch. Antippen, um deinen Namen zu ändern.'],
+    ['#greet', 'Begrüßung', 'Hier begrüßt dich das Pultbuch. Antippen, um deinen Namen zu ändern.'],
     ['#classTabs', 'Klassen', 'Deine Klassen. „+ Klasse“ legt eine neue an, lange drücken ändert die Reihenfolge.'],
     ['nav.tabs.sub', 'Schüler und Fächer', 'Je Klasse: der Reiter „Schüler“ und deine Fächer. Mit „+“ kommt ein Fach oder eine Liste dazu.'],
     ['.bar .seg', 'Halbjahr und Jahr', 'Umschalten zwischen 1. Halbjahr, 2. Halbjahr und Jahresnote. Lange drücken verdeckt die Noten (z. B. am Beamer).'],
@@ -2209,7 +2209,7 @@ function quickPanel(cls, tab) {
     const items = L().c.students.flatMap(s => (s.alias || []).map(a => ({ s, a })));
     aliasList.replaceChildren(...(items.length ? items.map(({ s, a }) => h('div', { class: 'qalias' }, h('span', {}, '„' + a.w + '“ → ' + s.name),
       iconBtn('close', 'Vergessen', () => { s.alias = s.alias.filter(x => x !== a); if (!s.alias.length) delete s.alias; markDeleted(a.id); save(); drawAlias(); })))
-      : [h('p', { class: 'hint' }, 'Noch nichts gemerkt. Wählen Sie bei „nicht erkannt“ den richtigen Schüler, merkt sich das Notenbuch das gehörte Wort.')]));
+      : [h('p', { class: 'hint' }, 'Noch nichts gemerkt. Wählen Sie bei „nicht erkannt“ den richtigen Schüler, merkt sich das Pultbuch das gehörte Wort.')]));
   };
   const aliasBox = () => { const d = h('details', { class: 'kibox' }, h('summary', {}, 'Gemerkte Wörter'), aliasList); d.addEventListener('toggle', drawAlias); return d; };
   const okBtn = iconBtn('check', 'Abgehakte Einträge übernehmen', apply); okBtn.classList.add('primary');
@@ -2654,7 +2654,7 @@ async function backupDialog() {
     const f = e.target.files[0]; if (!f) return;
     try {
       const data = JSON.parse(await f.text());
-      if (!data || !Array.isArray(data.classes)) throw new Error('Das ist keine Notenbuch-Sicherung.');
+      if (!data || !Array.isArray(data.classes)) throw new Error('Das ist keine Pultbuch-Sicherung.');
       const how = await dlg('Sicherung einspielen', h('div', {},
         h('p', {}, '„' + f.name + '“ enthält ' + data.classes.length + ' Klassen.'),
         h('p', { class: 'hint' }, 'Zusammenführen: Einträge von beiden Geräten bleiben erhalten, bei Unterschieden gilt der neuere Eintrag. Ersetzen: Der Stand auf diesem Gerät wird verworfen.')), [
@@ -5652,7 +5652,7 @@ async function kiBatch(cls, tab) {
   const upd = () => { shows.forEach(f => f()); drawAccept(); };
   document.addEventListener('kirun', upd);
   const p = dlg('Korrektur', h('div', {}, h('div', { class: 'kibar kislot', hidden: true }), h('h3', { class: 'sec' }, 'KI vorkorrigieren lassen'), runBox,
-    h('p', { class: 'hint' }, 'Während die KI prüft, lässt sich dieses Fenster schließen und im Notenbuch weiterarbeiten. Das Notenbuch selbst bitte offen lassen.'),
+    h('p', { class: 'hint' }, 'Während die KI prüft, lässt sich dieses Fenster schließen und im Pultbuch weiterarbeiten. Das Pultbuch selbst bitte offen lassen.'),
     h('h3', { class: 'sec low' }, 'Punkte und Noten übernehmen'), acceptBox), [{ label: 'Schließen', value: null }]);
   kiDraw();
   p.then(() => document.removeEventListener('kirun', upd));
@@ -5953,7 +5953,7 @@ async function syncDialog() {
   };
   describe();
   const body = h('div', {},
-    h('p', { class: 'hint' }, 'Das Notenbuch legt seine Daten in einem eigenen Ordner deiner OneDrive ab (Apps/Notenbuch) und gleicht sie auf allen angemeldeten Geräten automatisch ab. Auf andere Dateien hat es keinen Zugriff.'),
+    h('p', { class: 'hint' }, 'Das Pultbuch legt seine Daten in einem eigenen Ordner deiner OneDrive ab (Apps/Notenbuch) und gleicht sie auf allen angemeldeten Geräten automatisch ab. Auf andere Dateien hat es keinen Zugriff.'),
     info);
   const actions = [];
   if (!canSync) {
@@ -6070,7 +6070,7 @@ if (IS_TEST) {
   document.querySelector('header.top h1').append(h('span', { class: 'testbadge' }, 'Test'));
   document.title = 'TEST – ' + document.title;
 }
-/* Weihnachtsmütze auf dem „N“ von Notenbuch: vom 1. bis 26. Dezember. */
+/* Weihnachtsmütze auf dem „P“ von Pultbuch: vom 1. bis 26. Dezember. */
 if (TODAY.getMonth() === 11 && TODAY.getDate() <= 26) {
   const hat = h('span', { class: 'xhat', 'aria-hidden': 'true' });
   hat.innerHTML = '<svg viewBox="0 0 42 34" width="26" height="21"><path d="M5 25 Q11 2 27 5 Q36 7 37 17 L31 13 Q29 19 31 25 Z" fill="#d6312b"/>' +
